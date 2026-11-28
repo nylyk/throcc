@@ -1,6 +1,6 @@
 use crate::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, ObjectFit,
-    Pixels, Style, StyleRefinement, Styled, Window,
+    AbsoluteLength, App, Bounds, Corners, Element, ElementId, GlobalElementId, InspectorElementId,
+    LayoutId, ObjectFit, Pixels, Style, StyleRefinement, Styled, Window,
 };
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use objc2_core_foundation::CFRetained;
@@ -147,7 +147,7 @@ impl Surface {
 }
 
 impl Element for Surface {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Corners<AbsoluteLength>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -167,8 +167,9 @@ impl Element for Surface {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.refine(&self.style);
+        let corner_radii = style.corner_radii.clone();
         let layout_id = window.request_layout(style, [], cx);
-        (layout_id, ())
+        (layout_id, corner_radii)
     }
 
     fn prepaint(
@@ -187,14 +188,12 @@ impl Element for Surface {
         _global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
+        corner_radii: &mut Self::RequestLayoutState,
         _: &mut Self::PrepaintState,
         window: &mut Window,
         _: &mut App,
     ) {
-        let mut style = Style::default();
-        style.refine(&self.style);
-        let corner_radii = style.corner_radii.to_pixels(window.rem_size());
+        let corner_radii = corner_radii.clone().to_pixels(window.rem_size());
         match &self.source {
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             SurfaceSource::Surface(surface) => {
