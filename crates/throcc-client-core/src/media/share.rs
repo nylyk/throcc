@@ -202,12 +202,8 @@ impl ShareSender {
             None
         };
         let config = ShareConfig {
-            codec: encoder.codec(),
             audio: audio_encoder.is_some(),
-            width: u16::try_from(width).unwrap_or(wanted.width),
-            height: u16::try_from(height).unwrap_or(wanted.height),
-            recovery: encoder.recovery(),
-            ..wanted
+            ..encoded_as(wanted, &encoder, (width, height))
         };
         let name = encoder.name();
         let encoded_by = encoder.engine();
@@ -477,13 +473,11 @@ impl Sending {
             return;
         };
         let size = share_size(shape, self.bound);
-        let current = self.turns.borrow();
+        let current = *self.turns.borrow();
         if size == (usize::from(current.width), usize::from(current.height)) {
-            drop(current);
             self.turning = None;
             return;
         }
-        drop(current);
         let now = Instant::now();
         match self.turning {
             Some((pending, since)) if pending == size => {
@@ -528,12 +522,8 @@ impl Sending {
             self.pixel_buffers = self.encoder.takes_pixel_buffers();
         }
         self.last = Last::Nothing;
-        self.turns.send_modify(|config| {
-            config.codec = self.encoder.codec();
-            config.recovery = self.encoder.recovery();
-            config.width = width as u16;
-            config.height = height as u16;
-        });
+        self.turns
+            .send_modify(|config| *config = encoded_as(*config, &self.encoder, (width, height)));
         info!(width, height, encoder = self.encoder.name(), "share turned");
     }
 
@@ -598,6 +588,21 @@ impl Sending {
                 Outgoing::new(self.tracks.video, unit.data, unit.timestamp, unit.keyframe);
             self.engine.send(Kind::Video, outgoing);
         }
+    }
+}
+
+/// `config` as `encoder` sends it at `width`×`height`.
+fn encoded_as(
+    config: ShareConfig,
+    encoder: &Encoder,
+    (width, height): (usize, usize),
+) -> ShareConfig {
+    ShareConfig {
+        codec: encoder.codec(),
+        recovery: encoder.recovery(),
+        width: u16::try_from(width).unwrap_or(config.width),
+        height: u16::try_from(height).unwrap_or(config.height),
+        ..config
     }
 }
 

@@ -120,17 +120,15 @@ fn capture(
     }
 
     let (frames_in, frames) = rtrb::RingBuffer::new(RING);
-    let (audio_in, audio) = if config.audio {
-        let (producer, consumer) = rtrb::RingBuffer::new(AUDIO_RING);
-        (Some(Mutex::new(producer)), Some(consumer))
-    } else {
-        (None, None)
-    };
+    let (audio_in, audio) = config
+        .audio
+        .then(|| rtrb::RingBuffer::new(AUDIO_RING))
+        .unzip();
     let dropped = Arc::new(AtomicU64::new(0));
     let ended = Arc::new(AtomicBool::new(false));
     let output = Output::new(Outputs {
         frames: Mutex::new(frames_in),
-        audio: audio_in,
+        audio: audio_in.map(Mutex::new),
         dropped: dropped.clone(),
         ended: ended.clone(),
         #[cfg(target_os = "macos")]

@@ -6,13 +6,14 @@
 )]
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use throcc_video::View;
 use throcc_video::frame::VideoFrame;
 
 use super::clock::{ShareClock, clock_nanos};
 use super::{Capture, CaptureConfig, CaptureError, pack_shape, unpack_shape};
+use crate::lock;
 use crate::media::share_audio::STEREO_FRAME;
 
 /// 20 ms buffers of the screen's sound waiting for the share thread.
@@ -51,10 +52,6 @@ static SOUND_IN: Mutex<Option<SoundIn>> = Mutex::new(None);
 
 /// The shape of the screen a share shows, as the app last told, packed by [`pack_shape`].
 static SHAPE: AtomicU64 = AtomicU64::new(0);
-
-fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Offers `screen`, `width`×`height` pixels, to the next share. An offer no share took yet
 /// is stopped.
@@ -170,14 +167,7 @@ impl Capture for AndroidCapture {
 
 impl Drop for AndroidCapture {
     fn drop(&mut self) {
-        let mut slot = lock(&SOUND_IN);
-        if slot
-            .as_ref()
-            .is_some_and(|(_, dropped)| Arc::ptr_eq(dropped, &self.dropped))
-        {
-            *slot = None;
-        }
-        drop(slot);
+        lock(&SOUND_IN).take_if(|(_, dropped)| Arc::ptr_eq(dropped, &self.dropped));
         self.screen.stop();
     }
 }

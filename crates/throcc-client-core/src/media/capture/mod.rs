@@ -170,24 +170,13 @@ pub fn available() -> bool {
 /// Asks the person what to share with the system's own picker, then starts capturing it.
 /// Blocks until the picker closes.
 pub fn start(config: CaptureConfig) -> Result<Box<dyn Capture>, CaptureError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(screen_capture_kit)]
     {
-        apple::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
-    }
-    #[cfg(target_os = "ios")]
-    {
+        #[cfg(target_os = "ios")]
         if !available() {
             return Err(CaptureError::Unsupported);
         }
-        #[cfg(screen_capture_kit)]
-        {
-            apple::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
-        }
-        #[cfg(not(screen_capture_kit))]
-        {
-            let _ = config;
-            Err(CaptureError::Unsupported)
-        }
+        apple::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
     }
     #[cfg(windows)]
     {
@@ -202,8 +191,7 @@ pub fn start(config: CaptureConfig) -> Result<Box<dyn Capture>, CaptureError> {
         android::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
     }
     #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
+        screen_capture_kit,
         windows,
         target_os = "linux",
         target_os = "android"
