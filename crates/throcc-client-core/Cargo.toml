@@ -9,11 +9,12 @@ publish.workspace = true
 workspace = true
 
 [features]
-ffmpeg = ["dep:rsmpeg"]
+ffmpeg = ["throcc-video/ffmpeg"]
 
 [dependencies]
 throcc-proto.workspace = true
-throcc-crypto = { workspace = true, features = ["media"] }
+throcc-crypto = { workspace = true, features = ["media", "transfer"] }
+throcc-video.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 rtrb.workspace = true
@@ -22,14 +23,18 @@ serde.workspace = true
 serde_json.workspace = true
 quinn.workspace = true
 ropus.workspace = true
-rsmpeg = { workspace = true, optional = true }
 sonora.workspace = true
 sonora-agc2.workspace = true
 sonora-common-audio.workspace = true
 sonora-simd.workspace = true
 rustls.workspace = true
 rustls-webpki.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
+image = { workspace = true, features = ["gif", "bmp", "webp"] }
+postcard.workspace = true
+qrcode.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
@@ -45,14 +50,22 @@ keyring-core.workspace = true
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store.workspace = true
 objc2-audio-toolbox.workspace = true
-objc2-core-audio-types.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
+libc.workspace = true
 ndk.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-screencapturekit.workspace = true
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-core-audio-types.workspace = true
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "objc2"] }
+objc2-core-media = { workspace = true, features = ["CMAttachment", "objc2", "objc2-core-audio-types"] }
+objc2-core-video.workspace = true
+objc2-foundation = { workspace = true, features = ["NSArray", "NSError"] }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
@@ -68,6 +81,7 @@ pipewire.workspace = true
 [dev-dependencies]
 libc.workspace = true
 proptest.workspace = true
+rqrr.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

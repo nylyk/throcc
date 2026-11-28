@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use throcc_video::frame::{ROUNDING_SLACK, VideoFrame, copy_nv12, share_size};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
@@ -56,6 +57,7 @@ use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::System::WinRT::Direct3D11::{
@@ -66,11 +68,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 use windows::core::{HRESULT, IInspectable, Interface, Owned, Ref, implement};
 
 use super::audio_ring::{AudioConsumer, AudioProducer, audio_ring};
-use super::clock::{FrameLimiter, ShareClock};
-use super::{Capture, CaptureConfig, CaptureError, copy_nv12, failed};
+use super::clock::ShareClock;
+use super::{Capture, CaptureConfig, CaptureError, FrameLimiter, failed};
 use crate::media::audio::SAMPLE_RATE;
 use crate::media::share_audio::STEREO_FRAME;
-use crate::media::video::frame::{VideoFrame, share_size};
 use throcc_proto::frame::VIDEO_CLOCK_HZ;
 
 /// Captured frames waiting for the share thread. A full ring drops the newest frame.
@@ -97,6 +98,8 @@ pub struct WinCapture {
     device: IDirect3DDevice,
     pool: Direct3D11CaptureFramePool,
     pool_size: SizeInt32,
+    /// The size of what the last frame converted shows.
+    shape: Option<(usize, usize)>,
     session: GraphicsCaptureSession,
     arrived: i64,
     item: GraphicsCaptureItem,
@@ -189,13 +192,14 @@ fn capture(item: &GraphicsCaptureItem, config: CaptureConfig) -> windows::core::
     Ok(WinCapture {
         frames,
         audio,
-        clock: ShareClock::new(TIME_SPAN_HZ as i64),
+        clock: ShareClock::new(TIME_SPAN_HZ as i64, performance_counter_now),
         dropped,
         ended,
         converter,
         device,
         pool,
         pool_size: size,
+        shape: None,
         session,
         arrived,
         item: item.clone(),
@@ -274,7 +278,38 @@ impl Feed {
     }
 }
 
+/// The performance counter now, in the 100 ns units `SystemRelativeTime` counts in.
+fn performance_counter_now() -> i64 {
+    let (mut count, mut hz) = (0, 0);
+    // SAFETY: each call only writes the integer it is given.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut hz);
+    }
+    (i128::from(count) * TIME_SPAN_HZ / i128::from(hz.max(1))) as i64
+}
+
 impl Capture for WinCapture {
+    fn repeat_timestamp(&mut self) -> Option<u32> {
+        self.clock.repeat()
+    }
+
+    fn shape(&self) -> Option<(usize, usize)> {
+        self.shape
+    }
+
+    fn reshape(&mut self, (width, height): (usize, usize)) -> Result<(), CaptureError> {
+        let converter = &self.converter;
+        self.converter = Converter::new(
+            converter.device.clone(),
+            converter.input,
+            (width as u32, height as u32),
+            converter.fps,
+        )
+        .map_err(failed)?;
+        Ok(())
+    }
+
     fn next_frame(&mut self, into: &mut VideoFrame) -> bool {
         let Ok((frame, time)) = self.frames.pop() else {
             return false;
@@ -346,10 +381,13 @@ impl WinCapture {
         self.converter.read_back(into)?;
         frame.Close().ok();
 
-        if content != self.pool_size && content.Width > 0 && content.Height > 0 {
-            self.pool
-                .Recreate(&self.device, POOL_FORMAT, POOL_BUFFERS, content)?;
-            self.pool_size = content;
+        if content.Width > 0 && content.Height > 0 {
+            self.shape = Some((content.Width as usize, content.Height as usize));
+            if content != self.pool_size {
+                self.pool
+                    .Recreate(&self.device, POOL_FORMAT, POOL_BUFFERS, content)?;
+                self.pool_size = content;
+            }
         }
         Ok(())
     }
@@ -582,7 +620,8 @@ fn nv12_texture(
     texture.ok_or_else(|| windows::core::Error::from(E_POINTER))
 }
 
-/// The largest rectangle with the aspect ratio of `source`, centred in `target`.
+/// The largest rectangle with the aspect ratio of `source`, centred in `target`, or all of
+/// `target` when only rounding separates their shapes.
 fn fit(source: (u32, u32), target: (u32, u32)) -> RECT {
     let (sw, sh) = (u64::from(source.0.max(1)), u64::from(source.1.max(1)));
     let (tw, th) = (u64::from(target.0), u64::from(target.1));
@@ -590,6 +629,12 @@ fn fit(source: (u32, u32), target: (u32, u32)) -> RECT {
         (tw, tw * sh / sw)
     } else {
         (th * sw / sh, th)
+    };
+    let slack = ROUNDING_SLACK as u64;
+    let (w, h) = if tw - w <= slack && th - h <= slack {
+        (tw, th)
+    } else {
+        (w, h)
     };
     let (left, top) = ((tw - w) / 2, (th - h) / 2);
     RECT {
@@ -879,6 +924,11 @@ mod tests {
         assert_eq!(
             (same.left, same.top, same.right, same.bottom),
             (0, 0, 1920, 1080)
+        );
+        let rounded = fit((1505, 953), (1504, 952));
+        assert_eq!(
+            (rounded.left, rounded.top, rounded.right, rounded.bottom),
+            (0, 0, 1504, 952)
         );
     }
 

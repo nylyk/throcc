@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use throcc_proto::Fingerprint;
-use throcc_proto::ids::UserId;
+use throcc_proto::ids::{Hash, UserId};
 use throcc_proto::messages::PublicKey;
 
 use crate::lock;
@@ -37,32 +37,34 @@ pub(crate) struct VerifiedKeys {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct VerifiedRecords {
-    verified: BTreeMap<Hex, VerifiedEntry>,
+    pub verified: BTreeMap<Hex, VerifiedEntry>,
     /// Pairs seen under a verified key that later showed another, unverified key. Each is
     /// one of a verified key's `seen` pairs, so they are bounded alike.
-    changed: Vec<KeyChange>,
+    pub changed: Vec<KeyChange>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct VerifiedEntry {
+pub(crate) struct VerifiedEntry {
     /// The name they were shown with when verified, to tell them apart in the list.
-    name: String,
-    seen: BTreeSet<SeenAs>,
+    pub name: String,
+    /// The picture they were shown with when verified.
+    pub avatar: Option<Hex>,
+    pub seen: BTreeSet<SeenAs>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-struct SeenAs {
-    server: Hex,
-    user: UserId,
+pub(crate) struct SeenAs {
+    pub server: Hex,
+    pub user: UserId,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-struct KeyChange {
+pub(crate) struct KeyChange {
     #[serde(flatten)]
-    at: SeenAs,
+    pub at: SeenAs,
     /// The key shown there last that wasn't the verified one.
-    now: Hex,
+    pub now: Hex,
 }
 
 impl VerifiedRecords {
@@ -92,6 +94,29 @@ impl VerifiedRecords {
     fn forget_change(&mut self, at: SeenAs) {
         self.changed.retain(|c| c.at != at);
     }
+
+    /// Takes in the keys and warnings of `other` that these lack. A pair already seen under
+    /// a key here stays with it, and a warning comes only for a pair taken in.
+    fn merge(&mut self, other: VerifiedRecords) {
+        let mut taken = BTreeSet::new();
+        for (key, mut entry) in other.verified {
+            let seen = std::mem::take(&mut entry.seen);
+            self.verified.entry(key).or_insert(entry);
+            for at in seen {
+                if !self.verified.values().any(|v| v.seen.contains(&at)) {
+                    self.see(&key.0, at);
+                    if self.verified[&key].seen.contains(&at) {
+                        taken.insert(at);
+                    }
+                }
+            }
+        }
+        for change in other.changed {
+            if taken.contains(&change.at) && self.changed_at(change.at).is_none() {
+                self.changed.push(change);
+            }
+        }
+    }
 }
 
 impl VerifiedKeys {
@@ -115,6 +140,11 @@ impl VerifiedKeys {
 
     pub fn is_verified(&self, key: &PublicKey) -> bool {
         self.records.verified.contains_key(&Hex(*key))
+    }
+
+    /// The name `key` was verified under, if it is verified.
+    pub fn name_of(&self, key: &PublicKey) -> Option<String> {
+        Some(self.records.verified.get(&Hex(*key))?.name.clone())
     }
 
     /// The verified key last seen as `user` on `server`.
@@ -164,17 +194,20 @@ impl VerifiedKeys {
         })
     }
 
-    /// Verifies `key`, which `server` shows as `user` under `name`.
+    /// Verifies `key`, which `server` shows as `user` under `name` and `avatar`.
     pub fn verify(
         &mut self,
         server: &Fingerprint,
         user: UserId,
         key: &PublicKey,
         name: &str,
+        avatar: Option<Hash>,
     ) -> Result<()> {
         let at = seen_as(server, user);
         self.change(|records| {
-            records.verified.entry(Hex(*key)).or_default().name = name.to_owned();
+            let verified = records.verified.entry(Hex(*key)).or_default();
+            verified.name = name.to_owned();
+            verified.avatar = avatar.map(|hash| Hex(hash.0));
             records.see(key, at);
             records.forget_change(at);
             records.changed.retain(|c| c.now.0 != *key);
@@ -218,6 +251,7 @@ impl VerifiedKeys {
             .map(|(Hex(key), verified)| VerifiedIdentity {
                 key: Fingerprint(*key),
                 name: verified.name.clone(),
+                avatar: verified.avatar.map(|Hex(hash)| Hash(hash)),
                 servers: verified
                     .seen
                     .iter()
@@ -300,6 +334,15 @@ impl VerifiedStore {
         self.lock().list()
     }
 
+    pub(crate) fn records(&self) -> VerifiedRecords {
+        self.lock().records.clone()
+    }
+
+    /// Takes in the verified keys and warnings of `other` that this install lacks.
+    pub(crate) fn merge(&self, other: VerifiedRecords) -> Result<()> {
+        self.lock().change(|records| records.merge(other))
+    }
+
     /// Takes `key` off the verified ones, on every server.
     pub fn unverify(&self, key: &Fingerprint) -> Result<()> {
         self.lock().unverify(&key.0)
@@ -333,7 +376,9 @@ mod tests {
     fn a_verified_key_is_verified_on_every_server_and_after_a_reload() {
         let dir = tempfile::tempdir().unwrap();
         let mut verified = VerifiedKeys::load(dir.path()).unwrap();
-        verified.verify(&HERE, UserId(4), &[4; 32], "Mara").unwrap();
+        verified
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", Some(Hash([6; 32])))
+            .unwrap();
         let reloaded = VerifiedKeys::load(dir.path()).unwrap();
         assert!(reloaded.is_verified(&[4; 32]));
         assert!(!reloaded.is_verified(&[5; 32]));
@@ -345,6 +390,7 @@ mod tests {
         assert_eq!(reloaded.verified_at(&THERE, UserId(9)), Some([4; 32]));
         assert_eq!(reloaded.list()[0].servers, [HERE, THERE]);
         assert_eq!(reloaded.list()[0].name, "Mara");
+        assert_eq!(reloaded.list()[0].avatar, Some(Hash([6; 32])));
     }
 
     #[test]
@@ -360,8 +406,12 @@ mod tests {
     fn the_key_seen_last_as_a_user_is_the_one_expected_there() {
         let dir = tempfile::tempdir().unwrap();
         let mut verified = VerifiedKeys::load(dir.path()).unwrap();
-        verified.verify(&HERE, UserId(4), &[4; 32], "Mara").unwrap();
-        verified.verify(&HERE, UserId(5), &[5; 32], "Teo").unwrap();
+        verified
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", None)
+            .unwrap();
+        verified
+            .verify(&HERE, UserId(5), &[5; 32], "Teo", None)
+            .unwrap();
         verified.presented(&HERE, UserId(4), &[5; 32]).unwrap();
         assert_eq!(verified.verified_at(&HERE, UserId(4)), Some([5; 32]));
 
@@ -380,7 +430,9 @@ mod tests {
     fn a_changed_key_stays_noted_until_verified_or_dismissed() {
         let dir = tempfile::tempdir().unwrap();
         let mut verified = VerifiedKeys::load(dir.path()).unwrap();
-        verified.verify(&HERE, UserId(4), &[4; 32], "Mara").unwrap();
+        verified
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", None)
+            .unwrap();
         verified.presented(&HERE, UserId(4), &[9; 32]).unwrap();
         verified.presented(&HERE, UserId(4), &[4; 32]).unwrap();
         let reloaded = VerifiedKeys::load(dir.path()).unwrap();
@@ -389,7 +441,7 @@ mod tests {
         assert_eq!(reloaded.changed_at(&THERE, UserId(4)), None);
 
         verified
-            .verify(&THERE, UserId(2), &[9; 32], "Mara")
+            .verify(&THERE, UserId(2), &[9; 32], "Mara", None)
             .unwrap();
         assert_eq!(
             verified.changed_at(&HERE, UserId(4)),
@@ -411,7 +463,9 @@ mod tests {
     fn a_server_flipping_between_new_keys_does_not_rewrite_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut verified = VerifiedKeys::load(dir.path()).unwrap();
-        verified.verify(&HERE, UserId(4), &[4; 32], "Mara").unwrap();
+        verified
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", None)
+            .unwrap();
         verified.presented(&HERE, UserId(4), &[9; 32]).unwrap();
         let written = std::fs::read(dir.path().join(FILE)).unwrap();
         for _ in 0..10 {
@@ -423,13 +477,15 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), written);
         assert_eq!(verified.changed_at(&HERE, UserId(4)), Some([8; 32]));
 
-        verified.verify(&HERE, UserId(5), &[5; 32], "Teo").unwrap();
+        verified
+            .verify(&HERE, UserId(5), &[5; 32], "Teo", None)
+            .unwrap();
         let reloaded = VerifiedKeys::load(dir.path()).unwrap();
         assert_eq!(reloaded.changed_at(&HERE, UserId(4)), Some([8; 32]));
 
         verified.presented(&HERE, UserId(4), &[9; 32]).unwrap();
         verified
-            .verify(&THERE, UserId(2), &[9; 32], "Mara")
+            .verify(&THERE, UserId(2), &[9; 32], "Mara", None)
             .unwrap();
         assert_eq!(
             verified.changed_at(&HERE, UserId(4)),
@@ -443,8 +499,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut first = VerifiedKeys::load(dir.path()).unwrap();
         let mut second = VerifiedKeys::load(dir.path()).unwrap();
-        first.verify(&HERE, UserId(4), &[4; 32], "Mara").unwrap();
-        second.verify(&HERE, UserId(5), &[5; 32], "Teo").unwrap();
+        first
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", None)
+            .unwrap();
+        second
+            .verify(&HERE, UserId(5), &[5; 32], "Teo", None)
+            .unwrap();
         assert!(second.is_verified(&[4; 32]));
         let reloaded = VerifiedKeys::load(dir.path()).unwrap();
         assert!(reloaded.is_verified(&[4; 32]) && reloaded.is_verified(&[5; 32]));
@@ -457,7 +517,7 @@ mod tests {
         let elsewhere = VerifiedStore::load(dir.path()).unwrap();
         elsewhere
             .lock()
-            .verify(&HERE, UserId(4), &[4; 32], "Mara")
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", None)
             .unwrap();
         assert!(here.list().is_empty());
         here.reload().unwrap();
@@ -471,13 +531,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_file_from_0_2_keeps_its_verified_people_without_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "04".repeat(32);
+        let file = format!(
+            r#"{{"version": 2, "verified": {{"{key}": {{"name": "Mara", "seen": []}}}}, "changed": [], "playback": {{}}, "blocked": {{}}}}"#
+        );
+        std::fs::write(dir.path().join(FILE), file).unwrap();
+        let mut verified = VerifiedKeys::load(dir.path()).unwrap();
+        assert_eq!(verified.list()[0].name, "Mara");
+        assert_eq!(verified.list()[0].avatar, None);
+
+        verified
+            .verify(&HERE, UserId(5), &[5; 32], "Teo", Some(Hash([6; 32])))
+            .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(written["version"], 3);
+        assert_eq!(VerifiedKeys::load(dir.path()).unwrap().list().len(), 2);
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_file_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let mut verified = VerifiedKeys::load(dir.path()).unwrap();
-        verified.verify(&HERE, UserId(4), &[4; 32], "Mara").unwrap();
+        verified
+            .verify(&HERE, UserId(4), &[4; 32], "Mara", None)
+            .unwrap();
         let mode = std::fs::metadata(dir.path().join(FILE))
             .unwrap()
             .permissions()

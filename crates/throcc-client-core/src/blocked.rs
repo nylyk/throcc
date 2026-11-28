@@ -17,9 +17,9 @@ use crate::state::BlockedPerson;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct BlockedRecord {
-    name: String,
-    avatar: Option<Hex>,
-    server: Option<Hex>,
+    pub name: String,
+    pub avatar: Option<Hex>,
+    pub server: Option<Hex>,
 }
 
 pub(crate) type BlockedRecords = BTreeMap<Hex, BlockedRecord>;
@@ -75,6 +75,19 @@ impl BlockedStore {
         };
         self.change(|records| {
             records.insert(Hex(person.key.0), record);
+        })
+    }
+
+    pub(crate) fn records(&self) -> BlockedRecords {
+        lock(&self.0).records.clone()
+    }
+
+    /// Blocks the people of `other` who aren't blocked here yet.
+    pub(crate) fn merge(&self, other: BlockedRecords) -> Result<()> {
+        self.change(|records| {
+            for (key, record) in other {
+                records.entry(key).or_insert(record);
+            }
         })
     }
 
@@ -145,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_from_0_1_gains_an_empty_blocked_list_and_moves_to_version_2() {
+    fn a_file_from_0_1_gains_an_empty_blocked_list_and_moves_to_the_current_version() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         fs::write(
@@ -158,7 +171,7 @@ mod tests {
 
         store.block(mara()).unwrap();
         let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(written["version"], 2);
+        assert_eq!(written["version"], 3);
         assert_eq!(written["blocked"].as_object().unwrap().len(), 1);
         assert!(written["verified"].is_object());
     }

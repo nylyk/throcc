@@ -1,23 +1,20 @@
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(screen_capture_kit)]
+pub(crate) mod apple;
 #[cfg(any(windows, target_os = "linux", test))]
 mod audio_ring;
 #[cfg(any(
     windows,
-    target_os = "macos",
+    screen_capture_kit,
     target_os = "linux",
-    feature = "ffmpeg",
+    target_os = "android",
     test
 ))]
 mod clock;
-#[cfg(feature = "ffmpeg")]
-pub(crate) use clock::FrameLimiter;
+mod limiter;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::{DmaBuf, DmaBufPlane};
-#[cfg(target_os = "macos")]
-pub(crate) mod macos;
-#[cfg(target_os = "macos")]
-pub use macos::PixelBuffer;
 #[cfg(windows)]
 mod windows;
 
@@ -25,10 +22,17 @@ use std::time::{Duration, Instant};
 
 use throcc_proto::frame::VIDEO_CLOCK_HZ;
 use throcc_proto::messages::ShareConfig;
+#[cfg(screen_capture_kit)]
+pub use throcc_video::PixelBuffer;
+#[cfg(target_os = "android")]
+use throcc_video::View;
+use throcc_video::frame::VideoFrame;
+#[cfg(target_os = "linux")]
+pub use throcc_video::{DmaBuf, DmaBufPlane};
 
 use super::audio::{FRAME, SAMPLE_RATE};
 use super::share_audio::STEREO_FRAME;
-use super::video::frame::VideoFrame;
+pub(crate) use limiter::FrameLimiter;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -40,43 +44,25 @@ pub enum CaptureError {
     Failed(String),
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux"))]
 fn failed(e: impl std::fmt::Display) -> CaptureError {
     CaptureError::Failed(e.to_string())
 }
 
-/// Copies an NV12 picture of `width`×`height`, given as (plane, stride) pairs, into `into`.
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn copy_nv12(
-    into: &mut VideoFrame,
-    (y, y_stride): (&[u8], usize),
-    (uv, uv_stride): (&[u8], usize),
-    (width, height): (usize, usize),
-) {
-    resize(into, width, height);
-    copy_rows(y, y_stride, width, &mut into.y);
-    copy_rows(uv, uv_stride, width, &mut into.uv);
+/// A shape held in one atomic word: its width in the high half and its height in the low one.
+#[cfg(any(target_os = "android", target_os = "macos"))]
+fn pack_shape((width, height): (usize, usize)) -> u64 {
+    ((width as u64) << 32) | (height as u64 & u64::from(u32::MAX))
 }
 
-/// Makes `frame` `width`×`height`, keeping its buffers when it already is.
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn resize(frame: &mut VideoFrame, width: usize, height: usize) {
-    if frame.width != width || frame.height != height {
-        *frame = VideoFrame::blank(width, height);
-    }
-}
-
-/// Copies rows of `row_bytes` from `src`, `stride` apart, into the tightly packed `dst`.
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn copy_rows(src: &[u8], stride: usize, row_bytes: usize, dst: &mut [u8]) {
-    if stride < row_bytes || row_bytes == 0 {
-        return;
-    }
-    for (src, dst) in src.chunks(stride).zip(dst.chunks_exact_mut(row_bytes)) {
-        if let Some(src) = src.get(..row_bytes) {
-            dst.copy_from_slice(src);
-        }
-    }
+/// The shape [`pack_shape`] packed, or `None` for none.
+#[cfg(any(target_os = "android", target_os = "macos"))]
+fn unpack_shape(packed: u64) -> Option<(usize, usize)> {
+    let shape = (
+        (packed >> 32) as usize,
+        (packed & u64::from(u32::MAX)) as usize,
+    );
+    (shape.0 > 0 && shape.1 > 0).then_some(shape)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,14 +94,44 @@ pub trait Capture: Send {
     fn next_dmabuf(&mut self) -> Option<&DmaBuf> {
         None
     }
+    /// The frame [`Capture::next_dmabuf`] returned last, while it is still held.
+    #[cfg(target_os = "linux")]
+    fn current_dmabuf(&self) -> Option<&DmaBuf> {
+        None
+    }
     /// Asks for no more frames in GPU memory with `modifier`, or none at all without one.
     /// Those already captured are skipped.
     #[cfg(target_os = "linux")]
     fn refuse_dmabuf(&mut self, _modifier: Option<u64>) {}
     /// The oldest captured frame not yet taken, in the pixel buffer the system captured it
     /// into. Never blocks.
-    #[cfg(target_os = "macos")]
+    #[cfg(screen_capture_kit)]
     fn next_pixel_buffer(&mut self) -> Option<PixelBuffer> {
+        None
+    }
+    /// The size of what is shared now, where the capture can tell, as soon as it can.
+    fn shape(&self) -> Option<(usize, usize)> {
+        None
+    }
+    /// Delivers pictures of `size` from now on, for what is shared having changed shape.
+    #[cfg(not(target_os = "android"))]
+    fn reshape(&mut self, _size: (usize, usize)) -> Result<(), CaptureError> {
+        Ok(())
+    }
+    /// Starts drawing what is shared into `window`, an encoder's input surface, at `size`.
+    #[cfg(target_os = "android")]
+    fn draw_into(&mut self, _window: &View, _size: (usize, usize)) -> Result<(), CaptureError> {
+        Err(CaptureError::Unsupported)
+    }
+    /// The timestamp of a picture drawn at `at`, in nanoseconds on `CLOCK_MONOTONIC`, or
+    /// `None` before the capture's zero.
+    #[cfg(target_os = "android")]
+    fn stamp(&mut self, _at: i64) -> Option<u32> {
+        None
+    }
+    /// A timestamp for sending the last picture again now: on this capture's clock, and
+    /// after every picture before it. `None` where the capture can't tell the time.
+    fn repeat_timestamp(&mut self) -> Option<u32> {
         None
     }
     /// Frames and audio buffers the capture callbacks dropped because a ring was full.
@@ -137,12 +153,30 @@ pub trait Capture: Send {
     }
 }
 
+/// Whether this build and device can share the screen.
+pub fn available() -> bool {
+    #[cfg(target_os = "ios")]
+    let captures = cfg!(screen_capture_kit) && objc2::available!(ios = 27.0);
+    #[cfg(not(target_os = "ios"))]
+    let captures = cfg!(any(
+        target_os = "macos",
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    ));
+    captures && throcc_video::ENCODES
+}
+
 /// Asks the person what to share with the system's own picker, then starts capturing it.
 /// Blocks until the picker closes.
 pub fn start(config: CaptureConfig) -> Result<Box<dyn Capture>, CaptureError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(screen_capture_kit)]
     {
-        macos::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
+        #[cfg(target_os = "ios")]
+        if !available() {
+            return Err(CaptureError::Unsupported);
+        }
+        apple::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
     }
     #[cfg(windows)]
     {
@@ -152,7 +186,16 @@ pub fn start(config: CaptureConfig) -> Result<Box<dyn Capture>, CaptureError> {
     {
         linux::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
     }
-    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        android::start(config).map(|c| Box::new(c) as Box<dyn Capture>)
+    }
+    #[cfg(not(any(
+        screen_capture_kit,
+        windows,
+        target_os = "linux",
+        target_os = "android"
+    )))]
     {
         let _ = config;
         Err(CaptureError::Unsupported)
@@ -232,7 +275,7 @@ fn ticks(elapsed: Duration, hz: u32) -> u64 {
 
 /// The timestamps of up to `want` frames captured within five seconds, the last copied
 /// one in `frame`. Frames in GPU memory count but aren't copied.
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 fn frames_within(capture: &mut dyn Capture, frame: &mut VideoFrame, want: usize) -> Vec<u32> {
     let mut timestamps = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);

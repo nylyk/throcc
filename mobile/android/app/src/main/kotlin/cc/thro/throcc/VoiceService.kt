@@ -1,22 +1,34 @@
 package cc.thro.throcc
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Process
+import androidx.activity.result.ActivityResult
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.IntentCompat
 import cc.thro.throcc.core.Command
 import cc.thro.throcc.core.CoreState
 import kotlinx.coroutines.MainScope
@@ -28,19 +40,24 @@ import kotlinx.coroutines.launch
 private const val CHANNEL = "room"
 private const val NOTIFICATION = 1
 private const val LEAVE = "cc.thro.throcc.LEAVE"
+private const val SHARE = "cc.thro.throcc.SHARE"
 
-/** The kinds of device the room's sound goes to, the most wanted first. */
-private val WANTED_DEVICES = listOf(
-    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-    AudioDeviceInfo.TYPE_BLE_HEADSET,
-    AudioDeviceInfo.TYPE_WIRED_HEADSET,
-    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-    AudioDeviceInfo.TYPE_USB_HEADSET,
-    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
-)
+/** Has the room's service share the screen the person agreed to share with `consent`, `width`×`height` pixels at
+ *  `dpi`, with its sound if `audio`. */
+fun shareScreen(context: Context, consent: ActivityResult, width: Int, height: Int, dpi: Int, audio: Boolean) {
+    val share = Intent(context, VoiceService::class.java)
+        .setAction(SHARE)
+        .putExtra("code", consent.resultCode)
+        .putExtra("consent", consent.data)
+        .putExtra("width", width)
+        .putExtra("height", height)
+        .putExtra("dpi", dpi)
+        .putExtra("audio", audio)
+    context.startForegroundService(share)
+}
 
 /** The name of the room `state` has us in and of its server, or null outside a room. */
-private fun described(state: CoreState): Pair<String, String>? = state.voiceRoom()?.let { room ->
+private fun described(state: CoreState): Pair<String, String>? = state.liveRoom?.let { room ->
     state.rooms.find { it.id == room }?.name.orEmpty() to state.server?.title.orEmpty()
 }
 
@@ -57,10 +74,13 @@ class VoiceService : Service() {
     /** Whether something else holds the audio, for a while as a phone call does, or for good. */
     private var interrupted = false
 
+    /** Whether the service holds a screen the person agreed to share. */
+    private var projecting = false
+
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build(),
         )
@@ -78,14 +98,12 @@ class VoiceService : Service() {
         }
         .build()
 
+    // AAudio streams stay on the device they were opened on.
     private val devices = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = route()
+        override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = open()
 
-        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = route()
+        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = open()
     }
-
-    // AAudio streams stay on the device they were opened on, and the system applies a picked device later.
-    private val routed = AudioManager.OnCommunicationDeviceChangedListener { open() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -99,6 +117,10 @@ class VoiceService : Service() {
         if (model == null || intent?.action == LEAVE) {
             model?.core?.command(Command.Join(null))
             if (withMic == null) stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == SHARE) {
+            share(model, intent)
             return START_NOT_STICKY
         }
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -126,17 +148,15 @@ class VoiceService : Service() {
         scope.cancel()
         if (withMic == null) return
         audio.unregisterAudioDeviceCallback(devices)
-        audio.removeOnCommunicationDeviceChangedListener(routed)
         model.closeAudio()
-        audio.clearCommunicationDevice()
         audio.abandonAudioFocusRequest(focus)
-        audio.mode = AudioManager.MODE_NORMAL
     }
 
     /** Whether the system let the service into the foreground, for the mic too where `mic` is granted. */
     private fun promote(notification: Notification, mic: Boolean): Boolean {
         val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
-            if (mic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            (if (mic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+            if (projecting) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         return try {
             ServiceCompat.startForeground(this, NOTIFICATION, notification, types)
             true
@@ -147,14 +167,76 @@ class VoiceService : Service() {
         }
     }
 
+    /** Takes the screen the `share` intent's consent gives, which the system only hands to a service in the
+     *  foreground for it, and shares it. */
+    private fun share(model: AppModel, share: Intent) {
+        val withMic = withMic
+        val consent = IntentCompat.getParcelableExtra(share, "consent", Intent::class.java)
+        if (withMic == null || consent == null) {
+            // Android kills the app when a service started with startForegroundService never calls startForeground.
+            promote(notification(described(model.state.value)), withMic ?: false)
+            if (withMic == null) stopSelf()
+            return
+        }
+        projecting = true
+        val projection = if (promote(notification(described(model.state.value)), withMic)) {
+            getSystemService(MediaProjectionManager::class.java).getMediaProjection(share.getIntExtra("code", 0), consent)
+        } else {
+            null
+        }
+        if (projection == null) {
+            stopProjecting()
+            return
+        }
+        projection.registerCallback(
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopProjecting()
+                    model.core.command(Command.StopShare)
+                }
+            },
+            Handler(mainLooper),
+        )
+        val sound = if (share.getBooleanExtra("audio", false)) record(projection) else null
+        val (width, height) = share.getIntExtra("width", 0) to share.getIntExtra("height", 0)
+        val displays = getSystemService(DisplayManager::class.java)
+        val screen = SharedScreen(projection, share.getIntExtra("dpi", 0), sound, width, height, displays)
+        model.shareScreen(screen, width, height, sound != null)
+    }
+
+    private fun stopProjecting() {
+        projecting = false
+        withMic?.let { promote(notification(described(model.state.value)), it) }
+    }
+
+    /** A recorder of what other apps play on `projection`'s screen, never our own sound, or null where the
+     *  microphone permission it needs is missing. */
+    @SuppressLint("MissingPermission")
+    private fun record(projection: MediaProjection): AudioRecord? {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return null
+        val played = AudioPlaybackCaptureConfiguration.Builder(projection)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .excludeUid(Process.myUid())
+            .build()
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+            .build()
+        return try {
+            AudioRecord.Builder().setAudioFormat(format).setAudioPlaybackCaptureConfig(played).build()
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
+    }
+
     /** The service takes the phone's audio for the room, and follows the room and the audio devices. */
     private fun setUp(model: AppModel) {
         this.model = model
-        audio.mode = AudioManager.MODE_IN_COMMUNICATION
         interrupted = audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        audio.addOnCommunicationDeviceChangedListener(mainExecutor, routed)
         audio.registerAudioDeviceCallback(devices, null)
-        route()
         scope.launch {
             model.state.map(::described).distinctUntilChanged().collect { room ->
                 if (room == null) stopSelf() else notifications.notify(NOTIFICATION, notification(room))
@@ -170,16 +252,11 @@ class VoiceService : Service() {
         }
     }
 
-    /** The room's sound goes to a Bluetooth headset, else to a wired or USB one, else to the speaker. */
-    private fun route() {
-        val available = audio.availableCommunicationDevices
-        WANTED_DEVICES.firstNotNullOfOrNull { type -> available.find { it.type == type } }
-            ?.let(audio::setCommunicationDevice)
-    }
-
-    /** The room's sound opens anew on the device in use, unless a phone call holds the audio. */
+    /** The room's sound opens anew as media, whose volume goes down to silence, on the device the system picks,
+     *  once set up and unless a phone call holds the audio. */
     private fun open() {
-        if (!interrupted) model.openAudio(withMic == true)
+        val withMic = withMic ?: return
+        if (!interrupted) model.openAudio(withMic)
     }
 
     private fun notification(room: Pair<String, String>?): Notification {

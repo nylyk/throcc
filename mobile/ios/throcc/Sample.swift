@@ -2,10 +2,17 @@ import Foundation
 
 /// A screen that `--mock --screen <name>` opens directly.
 enum Sample: String {
-    case onboarding, servers, addserver, rooms, room, blocked, person, personblocked
+    case onboarding, servers, addserver, addserverinvite, invitelink, rooms, room, blocked, person, personblocked
     case profile, voice, settings, appearance, customtheme, verified, blockedpeople
     case server, members, invites, keys
     case reconnect, elsewhere
+    case share, sharefull, startshare, sharing
+    case pinmismatch, identitymissing
+    case exportqr, exportcode, exportcodeqr, importidentity, importscan, importcode
+
+    var isOnboarding: Bool {
+        [.onboarding, .importidentity, .importscan, .importcode].contains(self)
+    }
 }
 
 extension AppModel {
@@ -14,7 +21,11 @@ extension AppModel {
         case .onboarding, .servers:
             break
         case .addserver:
-            sheet = .addServer
+            sheet = .addServer(address: "")
+        case .addserverinvite:
+            sheet = .addServer(address: "owls.thro.cc", needsInvite: true)
+        case .invitelink:
+            open(link: URL(string: "https://thro.cc/join#owls.thro.cc+K7Q-M2XPD")!)
         case .rooms:
             await connectToSample()
         case .room:
@@ -60,6 +71,46 @@ extension AppModel {
         case .elsewhere:
             sampleConnection = .signedInElsewhere
             await connectToSample()
+        case .share:
+            await joinSampleRoom()
+            core.watchOnly(user: 4)
+        case .startshare:
+            await joinSampleRoom()
+            sheet = .shareScreen
+        case .sharing:
+            await joinSampleRoom()
+            core.command(command: .startShare(choice: shareChoice, audio: shareAudio))
+        case .sharefull:
+            await joinSampleRoom()
+            core.watchOnly(user: 4)
+            // Once the mock shows the share watched, which fullscreen goes with.
+            while !(state.current?.watching.contains(4) ?? false) {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            fullscreenShare = 4
+        case .pinmismatch:
+            sheet = .pinMismatch(
+                address: "owls.thro.cc",
+                expected: Data(repeating: 0x2c, count: 32),
+                actual: Data(repeating: 0xb8, count: 32)
+            )
+        case .identitymissing:
+            sheet = .identityMissing(address: "owls.thro.cc", code: nil)
+        case .exportqr:
+            await showSampleSettings([.profile, .exportQR])
+        case .exportcode:
+            guard let export = try? await exportIdentity() else { return }
+            await showSampleSettings([.profile, .exportCode(export.code(), qr: nil)])
+        case .exportcodeqr:
+            guard let export = try? await exportIdentity() else { return }
+            await showSampleSettings([.profile, .exportCode(export.code(), qr: export.codeQr())])
+        case .importidentity:
+            onboardingPath = [.importIdentity]
+        case .importscan:
+            onboardingPath = [.importIdentity, .scan]
+        case .importcode:
+            guard let export = try? await exportIdentity() else { return }
+            onboardingPath = [.importIdentity, .enterCode(export.file(), scanned: nil)]
         }
     }
 

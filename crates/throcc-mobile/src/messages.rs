@@ -1,8 +1,10 @@
 use throcc_client_core::client::{UiCommand, UiEvent};
+use throcc_client_core::state as core_state;
 use throcc_proto::Fingerprint;
 use throcc_proto::ids::{RoomId, UserId};
 use throcc_proto::messages;
 
+use crate::share::ShareChoice;
 use crate::state::{Role, Sound, SoundLevel};
 
 /// What an app asks the core to do while connected.
@@ -69,17 +71,6 @@ pub enum Command {
         user: u64,
         cascade: bool,
     },
-    /// Verifies the identity key whose safety number the user compared, or takes it off.
-    SetVerified {
-        user: u64,
-        key: Vec<u8>,
-        verified: bool,
-    },
-    /// Stops warning that this user's verified key changed. `shown` is the key looked at.
-    DismissKeyChange {
-        user: u64,
-        shown: Option<Vec<u8>>,
-    },
     Block {
         user: u64,
     },
@@ -90,6 +81,12 @@ pub enum Command {
     LeaveServer,
     /// Says the user is here and wants the link, as when the app comes to the foreground.
     Reconnect,
+    /// Asks the person what to share with the system's picker, then shares it.
+    StartShare {
+        choice: ShareChoice,
+        audio: bool,
+    },
+    StopShare,
 }
 
 /// What a save does to the server's name.
@@ -113,9 +110,8 @@ pub enum PictureChange {
 }
 
 impl Command {
-    /// The core's command, or `None` where a key isn't 32 bytes.
-    pub(crate) fn into_core(self) -> Option<UiCommand> {
-        Some(match self {
+    pub(crate) fn into_core(self) -> UiCommand {
+        match self {
             Self::Join { room } => UiCommand::Join(room.map(RoomId)),
             Self::JoinWithPassword { room, password } => {
                 UiCommand::JoinWithPassword(RoomId(room), password)
@@ -154,27 +150,15 @@ impl Command {
                 user: UserId(user),
                 cascade,
             },
-            Self::SetVerified {
-                user,
-                key,
-                verified,
-            } => UiCommand::SetVerified {
-                user: UserId(user),
-                key: fingerprint(&key)?,
-                verified,
-            },
-            Self::DismissKeyChange { user, shown } => UiCommand::DismissKeyChange {
-                user: UserId(user),
-                shown: match shown {
-                    Some(shown) => Some(fingerprint(&shown)?),
-                    None => None,
-                },
-            },
             Self::Block { user } => UiCommand::Block(UserId(user)),
             Self::Unblock { user } => UiCommand::Unblock(UserId(user)),
             Self::LeaveServer => UiCommand::LeaveServer,
             Self::Reconnect => UiCommand::Reconnect,
-        })
+            Self::StartShare { choice, audio } => UiCommand::StartShare(
+                core_state::ShareChoice::from(choice).config(messages::Codec::Av1, audio),
+            ),
+            Self::StopShare => UiCommand::StopShare,
+        }
     }
 }
 

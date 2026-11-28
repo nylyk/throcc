@@ -6,12 +6,15 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use throcc_crypto::identity::{self, IdentityKey, random};
 use throcc_crypto::pake::{ClientPake, PakeError, Transcript};
+use throcc_proto::Fingerprint;
 use throcc_proto::framing::{self, FrameError, LEN_BYTES};
-use throcc_proto::ids::RoomId;
+use throcc_proto::ids::{RoomId, UserId};
 use throcc_proto::invite::InviteCode;
+use throcc_proto::limits::MAX_SIGNED_ADDRESSES;
 use throcc_proto::messages::{
-    AuthError, AuthResult, ClientHello, ClientMessage, Event, PROTOCOL, PakeFinish, PakeStep,
-    Request, Response, ServerHello, ServerMessage, SignIn, Welcome,
+    Account, AccountStep, AuthError, AuthResult, ClientHello, ClientMessage, Event, PROTOCOL,
+    PakeFinish, PakeStep, ProfileStep, Request, Response, ServerHello, ServerMessage, SignIn,
+    SignedAddress, Welcome,
 };
 use throcc_proto::transport::close;
 use tokio::sync::{mpsc, oneshot};
@@ -19,6 +22,7 @@ use tracing::warn;
 
 use crate::connection::Connected;
 use crate::lock;
+use crate::profile::Profile;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a request waits for its reply, so a server that never answers can't hold up
@@ -37,6 +41,8 @@ pub enum LoginError {
     ClientOutdated,
     #[error("this server runs an older throcc; ask its host to update")]
     ServerOutdated,
+    #[error("the server couldn't prove it holds your account")]
+    Unproven,
     #[error("the server closed the connection during login")]
     Closed,
     #[error("the server sent a malformed message: {0}")]
@@ -63,11 +69,32 @@ pub struct ControlLink {
     pub events: mpsc::Receiver<Event>,
 }
 
-/// Logs in with a key this server already knows.
+/// Logs in to a pinned server with a key it already knows, giving it `profile`.
 pub async fn login(
     connected: Connected,
     identity: &IdentityKey,
+    profile: &Profile,
     want_room: Option<RoomId>,
+) -> Result<ControlLink, LoginError> {
+    auth(connected, identity, profile, want_room, false).await
+}
+
+/// Logs in to a server we haven't pinned, which must first prove it holds our account by its
+/// address signed by `identity` for its key, then gives it `profile`.
+pub async fn login_proven(
+    connected: Connected,
+    identity: &IdentityKey,
+    profile: &Profile,
+) -> Result<ControlLink, LoginError> {
+    auth(connected, identity, profile, None, true).await
+}
+
+async fn auth(
+    connected: Connected,
+    identity: &IdentityKey,
+    profile: &Profile,
+    want_room: Option<RoomId>,
+    needs_proof: bool,
 ) -> Result<ControlLink, LoginError> {
     let (mut send, recv, hello) = greet(&connected).await?;
     let client_nonce: [u8; 32] = random();
@@ -82,16 +109,16 @@ pub async fn login(
         },
     };
     write(&mut send, &auth).await?;
-    finish_login(connected, send, recv).await
+    finish_login(connected, identity, profile, send, recv, needs_proof).await
 }
 
-/// Enrolls with an invite code, as `name` if the account is new. A server that can't prove it
+/// Enrolls with an invite code, giving the server `profile`. A server that can't prove it
 /// knows the code fails here.
 pub async fn enroll(
     connected: Connected,
     identity: &IdentityKey,
     code: &InviteCode,
-    name: &str,
+    profile: &Profile,
 ) -> Result<ControlLink, LoginError> {
     let (mut send, mut recv, hello) = greet(&connected).await?;
     let client_nonce: [u8; 32] = random();
@@ -104,7 +131,7 @@ pub async fn enroll(
             pubkey,
             client_nonce,
             pake_a: pake_a.clone(),
-            name: name.to_owned(),
+            name: profile.name.clone(),
         },
     };
     write(&mut send, &enroll).await?;
@@ -135,7 +162,7 @@ pub async fn enroll(
         signature: identity.sign(&transcript.to_bytes()),
     };
     write(&mut send, &finish).await?;
-    finish_login(connected, send, recv).await
+    finish_login(connected, identity, profile, send, recv, false).await
 }
 
 /// Accepts the control stream the server opens and reads its hello, whose protocol range must
@@ -169,11 +196,38 @@ fn outdated(hello: &ServerHello) -> Option<LoginError> {
     }
 }
 
+/// Signs `profile` and the address we reached the server at for the user id it gives, then
+/// takes its welcome. When `needs_proof`, the server must first show that address signed by
+/// `identity` for its key and that user id.
 async fn finish_login(
     connected: Connected,
-    send: quinn::SendStream,
+    identity: &IdentityKey,
+    profile: &Profile,
+    mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
+    needs_proof: bool,
 ) -> Result<ControlLink, LoginError> {
+    let step: AccountStep = read(&mut recv).await?;
+    let account = match step {
+        Ok(account) => account,
+        Err(e) => {
+            connected.connection.close(close::NORMAL.into(), b"");
+            return Err(e.into());
+        }
+    };
+    let (server, address) = (&connected.fingerprint, connected.address.as_str());
+    if needs_proof && !proves_account(&account, identity, server, address) {
+        connected
+            .connection
+            .close(close::AUTH_FAILED.into(), b"no proof of the account");
+        return Err(LoginError::Unproven);
+    }
+    let me = account.user;
+    let step = ProfileStep {
+        profile: profile.signed(identity, server, me),
+        address: signed_address(identity, server, me, address),
+    };
+    write(&mut send, &step).await?;
     let result: AuthResult = read(&mut recv).await?;
     let welcome = match result {
         AuthResult::Ok(welcome) => *welcome,
@@ -188,6 +242,40 @@ async fn finish_login(
         connected,
         requester,
         events,
+    })
+}
+
+/// `address`, signed by `identity` for `user` on the server `server`.
+pub fn signed_address(
+    identity: &IdentityKey,
+    server: &Fingerprint,
+    user: UserId,
+    address: &str,
+) -> SignedAddress {
+    SignedAddress {
+        address: address.to_owned(),
+        sig: identity.sign(&identity::address_message(&server.0, user, address)),
+    }
+}
+
+/// Whether `account` shows `address` signed by `identity` for the server `server` and its user.
+fn proves_account(
+    account: &Account,
+    identity: &IdentityKey,
+    server: &Fingerprint,
+    address: &str,
+) -> bool {
+    let mut newest = account.addresses.iter().take(MAX_SIGNED_ADDRESSES);
+    newest.any(|signed| {
+        signed.address == address
+            && identity::verify_address(
+                &identity.public(),
+                &server.0,
+                account.user,
+                address,
+                &signed.sig,
+            )
+            .is_ok()
     })
 }
 
@@ -281,7 +369,6 @@ pub fn refusal(response: Response) -> String {
         Response::Placement(_) => "Placement",
         Response::Invite { .. } => "Invite",
         Response::Users(_) => "Users",
-        Response::AvatarHash(_) => "AvatarHash",
         Response::Avatar(_) => "Avatar",
     };
     format!("unexpected reply {kind}")
@@ -393,6 +480,33 @@ fn spawn_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn proves(user: u64, signed: &[&SignedAddress], identity: &IdentityKey, server: u8) -> bool {
+        let account = Account {
+            user: UserId(user),
+            addresses: signed.iter().copied().cloned().collect(),
+        };
+        proves_account(&account, identity, &Fingerprint([server; 32]), "a.example")
+    }
+
+    #[test]
+    fn only_the_address_typed_signed_for_this_server_and_user_proves_the_account() {
+        let identity = IdentityKey::generate();
+        let signed = |address| signed_address(&identity, &Fingerprint([1; 32]), UserId(4), address);
+        let (here, elsewhere) = (signed("a.example"), signed("b.example"));
+        let forged = SignedAddress {
+            address: "a.example".into(),
+            ..elsewhere.clone()
+        };
+        let other = IdentityKey::generate();
+        assert!(proves(4, &[&elsewhere, &here], &identity, 1));
+        assert!(!proves(4, &[&elsewhere], &identity, 1));
+        assert!(!proves(4, &[&forged], &identity, 1));
+        assert!(!proves(5, &[&here], &identity, 1));
+        assert!(!proves(4, &[&here], &identity, 2));
+        assert!(!proves(4, &[&here], &other, 1));
+        assert!(!proves(4, &[], &identity, 1));
+    }
 
     #[test]
     fn a_protocol_outside_the_servers_range_names_the_outdated_side() {

@@ -58,6 +58,9 @@ import cc.thro.throcc.core.canRemove
 import cc.thro.throcc.core.canSetRole
 import cc.thro.throcc.core.fingerprintShort
 import cc.thro.throcc.core.fingerprintText
+import cc.thro.throcc.core.initial
+import cc.thro.throcc.core.inviteLink
+import cc.thro.throcc.core.nameProblem
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,12 +74,12 @@ fun ServerOverview(model: AppModel, state: CoreState) {
             } else {
                 val name = server.title
                 Row(Modifier, Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                    Avatar(model.picture(server.avatar), name, 80.dp)
-                    Text(name, style = MaterialTheme.typography.headlineSmallEmphasized)
+                    Avatar(model.picture(server.avatar), initial(name), 80.dp)
+                    OneLineText(name, style = MaterialTheme.typography.headlineSmallEmphasized)
                 }
             }
             Column {
-                GroupRow(0, 2, supporting = { Text(server.address) }) { Text("Address") }
+                GroupRow(0, 2, supporting = { OneLineText(server.address) }) { Text("Address") }
                 GroupRow(
                     1,
                     2,
@@ -107,7 +110,7 @@ private fun EditServer(model: AppModel, server: Server) {
         }
         NameField(name) { name = it }
     }
-    MainButton("Save", (renamed || repainted) && nameError(name) == null, model.serverSaved == ServerSave.Saving) {
+    MainButton("Save", (renamed || repainted) && nameProblem(name) == null, model.serverSaved == ServerSave.Saving) {
         model.serverSaved = ServerSave.Saving
         val name = if (renamed) NameChange.Set(named) else NameChange.Keep
         val picture = if (repainted) PictureChange.Set(picture) else PictureChange.Keep
@@ -155,7 +158,10 @@ private fun Member(model: AppModel, state: CoreState, user: User, index: Int, on
     GroupRow(
         index,
         model.users.size,
-        leading = { Avatar(model.picture(state.people.find { it.user == user.id }?.avatar), user.name, 40.dp) },
+        leading = {
+            val person = state.people.find { it.user == user.id }
+            Avatar(model.picture(person?.avatar), person?.initial ?: initial(user.name), 40.dp)
+        },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (roles.isEmpty()) {
@@ -175,11 +181,11 @@ private fun Member(model: AppModel, state: CoreState, user: User, index: Int, on
         },
         supporting = {
             Column {
-                inviter?.let { Text("Invited by ${it.name}") }
+                inviter?.let { OneLineText("Invited by ${it.name}") }
                 Text(fingerprintShort(user.identityKey), fontFamily = FontFamily.Monospace)
             }
         },
-    ) { Text(if (user.id == state.me) "${user.name} (you)" else user.name) }
+    ) { OneLineText(if (user.id == state.me) "${user.name} (you)" else user.name) }
 }
 
 val Role.label
@@ -214,6 +220,7 @@ fun Invites(model: AppModel, state: CoreState) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val code = model.invite
+    val link = code?.let { state.server?.address?.let { address -> inviteLink(address, code) } }
     val cap = state.permissions?.inviteCap
     val create = { model.core.command(Command.CreateInvite) }
     Page(model, "Invite People") { padding ->
@@ -241,13 +248,15 @@ fun Invites(model: AppModel, state: CoreState) {
                             scope.launch { clipboard.setClipEntry(copied) }
                         }
                     }, {})
-                    customItem({
-                        CodeButton(Icons.Default.Share, "Share", filled = true) {
-                            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                            send.putExtra(Intent.EXTRA_TEXT, code)
-                            context.startActivity(Intent.createChooser(send, null))
-                        }
-                    }, {})
+                    link?.let {
+                        customItem({
+                            CodeButton(Icons.Default.Share, "Share", filled = true) {
+                                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                send.putExtra(Intent.EXTRA_TEXT, link)
+                                context.startActivity(Intent.createChooser(send, null))
+                            }
+                        }, {})
+                    }
                 }
             }
             TextButton(create, Modifier.align(Alignment.CenterHorizontally)) { Text("New Code") }
@@ -283,7 +292,7 @@ fun Keys(model: AppModel, state: CoreState) {
                         0,
                         1,
                         supporting = { Text(fingerprintText(server.fingerprint), fontFamily = FontFamily.Monospace) },
-                    ) { Text(server.address) }
+                    ) { OneLineText(server.address) }
                     GroupTitle("People Here")
                 }
             }
@@ -293,11 +302,11 @@ fun Keys(model: AppModel, state: CoreState) {
                     others.size,
                     { model.sheetPerson = person.user },
                     leading = { PersonPicture(model, person, 40.dp) },
-                    trailing = { if (!person.blocked) TrustLabel(state.trust(person)) },
+                    trailing = { if (!person.blocked) TrustLabel(person.trust) },
                     supporting = person.identityKey?.let { key ->
                         { Text(fingerprintShort(key), fontFamily = FontFamily.Monospace) }
                     },
-                ) { Text(person.name) }
+                ) { OneLineText(person.name) }
             }
         }
     }

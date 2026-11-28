@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled, div, px,
-    relative,
+    AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled,
+    canvas, div, fill, point, px, relative, size,
 };
 use gpui_component::Disableable;
 use gpui_component::button::Button;
@@ -13,14 +13,16 @@ use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use throcc_client_core::client::UiCommand;
 use throcc_client_core::keystore::StartedOver;
-use throcc_client_core::state::{FRAME_RATES, Resolution};
+use throcc_client_core::safety::SafetyCheck;
+use throcc_client_core::state::{FRAME_RATES, Resolution, mbps};
+use throcc_client_core::transfer::QrCode;
 use throcc_proto::Fingerprint;
 use throcc_proto::ids::{RoomId, UserId};
 use throcc_proto::messages::Codec;
 
 use super::common::{
     Typeset, avatar, caption, card, chip, danger, description, error_box, field_error, mono,
-    primary, rate, secondary, title, verified_as,
+    primary, rate, secondary, title,
 };
 use super::page::{field, field_label};
 use crate::app::{Dialog, Screen, SettingsPage, StartOver, ThroccApp, typed_name, typed_password};
@@ -35,11 +37,7 @@ pub fn render(app: &mut ThroccApp, dialog: Dialog, cx: &mut Context<ThroccApp>) 
     let body = match dialog {
         Dialog::Share => share(app, cx),
         Dialog::Connection => connection(app, cx),
-        Dialog::Profile {
-            user,
-            shown,
-            key_changed,
-        } => profile(app, user, shown, key_changed, cx),
+        Dialog::Profile(check) => profile(app, check, cx),
         Dialog::Remove {
             user,
             name,
@@ -59,6 +57,8 @@ pub fn render(app: &mut ThroccApp, dialog: Dialog, cx: &mut Context<ThroccApp>) 
         Dialog::RemoveServer(address) => remove_server(app, address, cx),
         Dialog::IdentityMissing => identity_missing(app, cx),
         Dialog::OwnProfile => own_profile(app, cx),
+        Dialog::ExportIdentity => export_identity(app, cx),
+        Dialog::ImportIdentity => import_identity(app, cx),
     };
     div()
         .id("scrim")
@@ -68,7 +68,7 @@ pub fn render(app: &mut ThroccApp, dialog: Dialog, cx: &mut Context<ThroccApp>) 
         .bg(theme::scrim())
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| app.dismiss_dialog(cx)),
+            cx.listener(|app, _, window, cx| app.dismiss_dialog(window, cx)),
         )
         .flex()
         .items_center()
@@ -235,7 +235,8 @@ fn room_password(
 }
 
 fn close_button(label: &'static str, cx: &mut Context<ThroccApp>) -> Button {
-    secondary("close-dialog", label).on_click(cx.listener(|app, _, _, cx| app.dismiss_dialog(cx)))
+    secondary("close-dialog", label)
+        .on_click(cx.listener(|app, _, window, cx| app.dismiss_dialog(window, cx)))
 }
 
 fn warning_box() -> Div {
@@ -299,10 +300,6 @@ fn choices<T: Copy + PartialEq + 'static>(
         }))
 }
 
-fn mbps(kbps: u32) -> String {
-    format!("{} Mbps", kbps as f32 / 1000.0)
-}
-
 fn share(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
     let choice = app.share_choice;
     let audio = app.share_audio;
@@ -354,7 +351,7 @@ fn share(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
         .child(
             Switch::new("share-audio")
                 .checked(audio)
-                .label("Share computer audio")
+                .label("Share device audio")
                 .on_click(cx.listener(|app, checked: &bool, _, cx| {
                     app.share_audio = *checked;
                     cx.notify();
@@ -483,25 +480,18 @@ fn connection(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
         .into_any_element()
 }
 
-fn profile(
-    app: &mut ThroccApp,
-    user: UserId,
-    shown: Option<(Fingerprint, String)>,
-    key_changed: bool,
-    cx: &mut Context<ThroccApp>,
-) -> AnyElement {
+fn profile(app: &mut ThroccApp, check: SafetyCheck, cx: &mut Context<ThroccApp>) -> AnyElement {
+    let user = check.user();
     let avatar = app.state.person(user).and_then(|p| p.avatar);
     let picture = app.picture(avatar, cx);
-    let person = app.state.person(user);
+    let state = &app.state;
+    let person = state.person(user);
     let name = person.map_or(format!("User {}", user.0), |p| p.name.clone());
     let verified = person.is_some_and(|p| p.verified);
-    let presented = person.and_then(|p| p.identity_key).map(Fingerprint);
-    let shown_key = shown.as_ref().map(|(key, _)| *key);
     let verified_as = person
-        .and_then(|p| verified_as(&app.verified.list(), p))
+        .and_then(|p| p.verified_as())
         .map(|name| caption(format!("Verified as {name}")));
-    let change = app
-        .state
+    let change = state
         .key_warnings
         .iter()
         .find(|w| w.user == user)
@@ -515,7 +505,7 @@ fn profile(
                 .child(if change.is_some() {
                     chip("Key changed", theme::danger_bg(), theme::danger_text())
                 } else if verified {
-                    chip("Verified", theme::ok_bg(), theme::ok_text())
+                    chip("Verified on this device", theme::ok_bg(), theme::ok_text())
                 } else {
                     chip("Not verified", theme::raised(), theme::text_3())
                 })
@@ -544,7 +534,7 @@ fn profile(
                 .child(key("Now", now.short())),
         );
     }
-    if key_changed {
+    if check.key_changed_while_open() {
         content = content.child(
             warning_box()
                 .w_full()
@@ -557,23 +547,17 @@ fn profile(
                 )),
         );
     }
-    let groups: Vec<String> = shown
-        .as_ref()
-        .map(|(_, number)| safety_groups(number))
-        .unwrap_or_default();
+    let groups = check.groups();
+    let mark_command = check.mark(state, !verified);
     let mark = if verified {
         secondary("mark-verified", "Mark as Not Verified")
     } else {
         primary("mark-verified", "Mark as Verified")
     }
-    .disabled(key_changed || shown_key.is_none() || shown_key != presented)
+    .disabled(mark_command.is_none())
     .on_click(cx.listener(move |app, _, _, cx| {
-        if let Some(key) = shown_key {
-            app.command(UiCommand::SetVerified {
-                user,
-                key,
-                verified: !verified,
-            });
+        if let Some(command) = mark_command.clone() {
+            app.command(command);
         }
         cx.notify();
     }));
@@ -587,7 +571,10 @@ fn profile(
         .rounded(theme::RADIUS_CARD)
         .bg(theme::raised())
         .child(if groups.is_empty() {
-            description("Their safety number appears once you share a room.").into_any_element()
+            description(
+                "No safety number: the server shows no key that signed this name and picture.",
+            )
+            .into_any_element()
         } else {
             div()
                 .grid()
@@ -605,36 +592,26 @@ fn profile(
                 .into_any_element()
         })
         .child(mark);
-    let new_key_shown = change.is_some_and(|(_, now)| Some(now) == shown_key);
     let mut buttons = actions("Done", cx).w_full();
     if change.is_some() {
+        let dismiss = check.dismiss_warning(state);
         buttons = buttons.child(
             secondary("dismiss-key-change", "Dismiss Warning")
-                .disabled(key_changed || shown_key != presented)
+                .disabled(dismiss.is_none())
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.command(UiCommand::DismissKeyChange {
-                        user,
-                        shown: shown_key,
-                    });
+                    if let Some(command) = dismiss.clone() {
+                        app.command(command);
+                    }
                     cx.notify();
                 })),
         );
     }
-    let explanation = if new_key_shown {
-        format!(
-            "This number belongs to {name}’s new key. Compare it with theirs in person or through another app before you trust it."
-        )
-    } else {
-        format!(
-            "To check that your calls with {name} are end-to-end encrypted, compare these numbers with theirs in person or through another app."
-        )
-    };
     content
         .child(number)
         .children(
-            shown
-                .is_some()
-                .then(|| description(explanation).text_center()),
+            check
+                .explanation(state, &name)
+                .map(|explanation| description(explanation).text_center()),
         )
         .child(buttons)
         .into_any_element()
@@ -679,15 +656,6 @@ fn profile_header(name: &str, seed: u64, picture: Option<Arc<RenderImage>>) -> D
         .child(div().typeset(theme::LARGE_TITLE).child(name.to_owned()))
 }
 
-fn safety_groups(number: &str) -> Vec<String> {
-    number
-        .as_bytes()
-        .chunks(5)
-        .filter_map(|c| std::str::from_utf8(c).ok())
-        .map(str::to_owned)
-        .collect()
-}
-
 fn remove(user: UserId, name: &str, cascade: bool, cx: &mut Context<ThroccApp>) -> AnyElement {
     let name_for_toggle = name.to_owned();
     body(format!("Remove “{name}”?"))
@@ -716,19 +684,18 @@ fn remove(user: UserId, name: &str, cascade: bool, cx: &mut Context<ThroccApp>) 
 }
 
 fn add_server(app: &mut ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
-    body("Add Server")
-        .child(field(
-            "Address",
-            Input::new(&app.address),
-        ))
-        .child(
-            field(
+    let step = if app.needs_invite {
+        let address = app.address.read(cx).value().trim().to_owned();
+        body("Add Server")
+            .child(description(format!("Join {address} with an invite code.")))
+            .child(field(
                 "Invite code",
                 Input::new(&app.code).font_family(theme::mono_font()),
-            )
-            .child(caption("The code also proves you reached the real server. Leave it empty for a server you’ve joined before.")),
-        )
-        .children(app.join_error.clone().map(error_box))
+            ))
+    } else {
+        body("Add Server").child(field("Address", Input::new(&app.address)))
+    };
+    step.children(app.join_error.clone().map(error_box))
         .child(
             actions("Cancel", cx).child(
                 primary("join", if app.joining { "Joining…" } else { "Join" })
@@ -763,15 +730,105 @@ fn leave_server(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
 fn remove_server(app: &ThroccApp, address: String, cx: &mut Context<ThroccApp>) -> AnyElement {
     let server = app.server_name(&address).unwrap_or_else(|| address.clone());
     body(format!("Remove “{server}”?"))
-        .child(description(
-            "It leaves your list, but you stay a member. Adding it again needs an invite. To end your membership, connect and choose Leave Server.",
-        ))
+        .child(description("The server is removed from your list, but you stay a member. Adding it again needs only its address. To end your membership, connect and choose Leave Server."))
         .child(
-            actions("Cancel", cx).child(
-                danger("confirm-remove-server", "Remove").on_click(cx.listener(
-                    move |app, _, window, cx| app.remove_server(&address, window, cx),
-                )),
+            actions("Cancel", cx).child(danger("confirm-remove-server", "Remove").on_click(
+                cx.listener(move |app, _, window, cx| app.remove_server(&address, window, cx)),
+            )),
+        )
+        .into_any_element()
+}
+
+fn export_identity(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
+    let Some(exporting) = &app.exporting else {
+        return div().into_any_element();
+    };
+    if let (None, Some(qr)) = (&exporting.code_qr, exporting.qr.clone()) {
+        return body("Scan with the New Device")
+            .child(description("On the new device, choose Import from Another Device and scan this QR code. Once it’s done, choose Next."))
+            .child(div().flex().justify_center().child(qr_code(qr)))
+            .child(
+                actions("Cancel", cx).child(
+                    primary("show-export-code", "Next")
+                        .on_click(cx.listener(|app, _, _, cx| app.show_export_code(cx))),
+                ),
+            )
+            .into_any_element();
+    }
+    let code = mono(exporting.export.code());
+    let code_step = match exporting.code_qr.clone() {
+        Some(code_qr) => body("Scan This Code on the New Device")
+            .child(div().flex().justify_center().child(qr_code(code_qr)))
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .child(code.typeset(theme::TITLE_1)),
             ),
+        None => body("Type This Code on the New Device").child(code.typeset(theme::LARGE_TITLE)),
+    };
+    code_step
+        .child(description(
+            "The code unlocks the export. Do not share it with anyone else.",
+        ))
+        .child(div().flex().justify_end().child(close_button("Done", cx)))
+        .into_any_element()
+}
+
+/// `code` drawn in whole pixels a module, about 340 px a side, a quad for each run of dark
+/// modules in a row.
+fn qr_code(code: QrCode) -> impl IntoElement {
+    const SIDE: f32 = 340.;
+    let module = (SIDE / code.width as f32).floor().max(1.);
+    let side = px(code.width as f32 * module);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            window.paint_quad(fill(bounds, theme::qr_light()));
+            let width = code.width as usize;
+            for (row, modules) in code.dark.chunks(width).enumerate() {
+                let mut column = 0;
+                while column < width {
+                    let run = modules[column..].iter().take_while(|dark| **dark).count();
+                    if run > 0 {
+                        let origin = bounds.origin
+                            + point(px(column as f32 * module), px(row as f32 * module));
+                        let run_size = size(px(run as f32 * module), px(module));
+                        window.paint_quad(fill(Bounds::new(origin, run_size), theme::qr_dark()));
+                    }
+                    column += run.max(1);
+                }
+            }
+        },
+    )
+    .size(side)
+}
+
+fn import_identity(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
+    let Some(importing) = &app.importing else {
+        return div().into_any_element();
+    };
+    let running = importing.running;
+    body("Import Identity")
+        .child(description("Type the code the other device shows."))
+        .child(field(
+            "Code",
+            Input::new(&app.transfer_code).font_family(theme::mono_font()),
+        ))
+        .children(importing.error.clone().map(error_box))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(close_button("Cancel", cx).disabled(running))
+                .child(
+                    primary("import", if running { "Importing…" } else { "Import" })
+                        .disabled(running)
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.import_identity(window, cx)),
+                        ),
+                ),
         )
         .into_any_element()
 }
@@ -852,22 +909,11 @@ fn pin_mismatch(
                 .child(caption("It now has"))
                 .child(mono(actual.to_string()).typeset(theme::CAPTION)),
         )
-        .child(description(
-            "This happens when the server was reinstalled, and also when someone is pretending to be it. The safe way back is a fresh invite code: add the server again with it, and the code proves the new key.",
+        .child(description("This happens when the server was reinstalled, and when someone is pretending to be it."))
+        .child(actions("Cancel", cx).child(
+            primary("use-invite", "Use a New Invite").on_click(
+                cx.listener(move |app, _, window, cx| app.ask_for_invite(&address, window, cx)),
+            ),
         ))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(primary("use-invite", "Use a Fresh Invite").on_click(cx.listener(|app, _, window, cx| {
-                    app.code.update(cx, |s, cx| s.focus(window, cx));
-                    app.set_dialog(Some(Dialog::AddServer), cx);
-                })))
-                .child(danger("trust-anyway", "Trust the New Key").on_click(cx.listener(move |app, _, window, cx| {
-                    app.trust_new_key(&address, actual, window, cx);
-                    cx.notify();
-                }))),
-        )
         .into_any_element()
 }

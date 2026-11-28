@@ -13,13 +13,14 @@ use anyhow::{Context, Result, bail};
 use throcc_crypto::hpke::EncryptionKeyPair;
 use throcc_crypto::identity::{self, IdentityKey};
 use throcc_proto::Fingerprint;
-use throcc_proto::ids::{Hash, UserId};
-use throcc_proto::messages::{Signature, SignedEncryptionKey};
+use throcc_proto::ids::UserId;
+use throcc_proto::messages::SignedEncryptionKey;
 use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::files::{read_if_exists, replace_file};
 use crate::known_servers::KnownServers;
+use crate::servers::Servers;
 use crate::unix_now;
 
 const IDENTITY_FILE: &str = "identity_key";
@@ -41,6 +42,12 @@ const ENCRYPTION_KEY_CLOCK_SKEW: Duration = Duration::from_secs(24 * 60 * 60);
      and try again, restarting throcc if it still isn't found"
 )]
 pub struct IdentityMissing;
+
+/// The install already knows servers, so its identity is in use and is never replaced by
+/// another device's.
+#[derive(Debug, thiserror::Error)]
+#[error("this device already has an identity that servers know")]
+pub struct IdentityInUse;
 
 /// What [`Keystore::start_over`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,18 +176,6 @@ impl Keystore {
         }
     }
 
-    /// The identity key's signature over `name` and `avatar` for one server and user.
-    pub fn profile_sig(
-        &self,
-        server: &Fingerprint,
-        user: UserId,
-        name: &str,
-        avatar: Option<Hash>,
-    ) -> Signature {
-        let message = identity::profile_message(&server.0, user, name, avatar);
-        self.identity.sign(&message)
-    }
-
     /// Where the keys, pins and settings are kept.
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -189,6 +184,45 @@ impl Keystore {
     pub fn cache_dir(&self) -> &Path {
         &self.cache
     }
+}
+
+/// Makes `identity` this install's, with a new encryption key, while no server knows the
+/// identity it has. For bringing over another device's identity.
+pub fn import_identity(identity: &IdentityKey) -> Result<()> {
+    let dir = config_dir()?;
+    fs::create_dir_all(&dir)?;
+    let _opening = crate::lock(&OPENING);
+    import_into(platform::identity_entry(&dir)?.as_ref(), &dir, identity)
+}
+
+fn import_into<E: SeedEntry>(
+    keychain: Option<&E>,
+    dir: &Path,
+    identity: &IdentityKey,
+) -> Result<()> {
+    if in_use(dir)? {
+        return Err(IdentityInUse.into());
+    }
+    new_encryption_key(&dir.join(ENCRYPTION_KEY_FILE), unix_now()?)?;
+    let seed = identity.seed();
+    let file = dir.join(IDENTITY_FILE);
+    if let Some(keychain) = keychain {
+        keychain.write(seed.as_slice())?;
+        if !file.exists() {
+            return Ok(());
+        }
+    }
+    replace_file(&file, seed.as_slice())
+}
+
+/// Whether a server may know this install's identity, so it must never be replaced: one is
+/// on the list, or was taken off it while we stay a member there.
+pub fn identity_in_use() -> Result<bool> {
+    in_use(&config_dir()?)
+}
+
+fn in_use(dir: &Path) -> Result<bool> {
+    Ok(knows_servers(dir)? || !Servers::load(dir)?.servers.is_empty())
 }
 
 /// Where throcc keeps its keys, pins and settings on this machine.
@@ -264,6 +298,12 @@ fn new_encryption_key(path: &Path, now: u64) -> Result<(EncryptionKeyPair, u64)>
     Ok((key, now))
 }
 
+/// Held while the identity is read or written. Two first runs at once would each start an
+/// identity, and the one whose write loses would sign in with a key that is stored nowhere.
+/// On Android the later wrapping key would also replace the earlier one, leaving a seed
+/// nothing can unwrap.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether an empty keychain may start a new identity while servers are known.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WhenMissing {
@@ -295,10 +335,6 @@ trait SeedEntry {
 /// The identity key in the OS keychain, put there when it has none. `None` on a platform
 /// without a keychain.
 fn keychain_identity(dir: &Path, when_missing: WhenMissing) -> Result<Option<Found>> {
-    // Two first runs at once would each start an identity, and the one whose write loses
-    // would sign in with a key that is stored nowhere. On Android the later wrapping key
-    // would also replace the earlier one, leaving a seed nothing can unwrap.
-    static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _opening = crate::lock(&OPENING);
     let Some(entry) = platform::identity_entry(dir)? else {
         return Ok(None);
@@ -590,6 +626,62 @@ mod tests {
             );
             assert_eq!(encryption_key_file(dir.path()), old_encryption_key);
         }
+    }
+
+    #[test]
+    fn an_imported_identity_replaces_one_no_server_knows_with_a_new_encryption_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = FakeEntry::default();
+        identity_in(&fresh, dir.path(), WhenMissing::Refuse).unwrap();
+        load_encryption_key(&dir.path().join(ENCRYPTION_KEY_FILE)).unwrap();
+        let old_encryption_key = encryption_key_file(dir.path());
+
+        let imported = IdentityKey::generate();
+        import_into(Some(&fresh), dir.path(), &imported).unwrap();
+        assert_eq!(fresh.held().unwrap(), imported.seed().as_slice());
+        assert!(!dir.path().join(IDENTITY_FILE).exists());
+        assert_ne!(encryption_key_file(dir.path()), old_encryption_key);
+
+        let kept = file_identity(dir.path()).unwrap();
+        import_into(Some(&fresh), dir.path(), &imported).unwrap();
+        assert_ne!(kept.public(), imported.public());
+        assert_eq!(
+            file_identity(dir.path()).unwrap().public(),
+            imported.public()
+        );
+
+        import_into(None::<&FakeEntry>, dir.path(), &kept).unwrap();
+        assert_eq!(file_identity(dir.path()).unwrap().public(), kept.public());
+    }
+
+    #[test]
+    fn an_identity_a_server_kept_after_it_left_the_list_is_never_replaced_by_an_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut known = knowing_a_server(dir.path());
+        crate::server_look::ServerLook::default()
+            .save(dir.path(), &Fingerprint([3; 32]))
+            .unwrap();
+        known.forget("voice.example.net:8476").unwrap();
+        let entry = FakeEntry::default();
+        let refused = import_into(Some(&entry), dir.path(), &IdentityKey::generate()).unwrap_err();
+        assert!(refused.downcast_ref::<IdentityInUse>().is_some());
+        assert_eq!(entry.writes.get(), 0);
+
+        known.forget_all().unwrap();
+        import_into(Some(&entry), dir.path(), &IdentityKey::generate()).unwrap();
+    }
+
+    #[test]
+    fn an_identity_servers_know_is_never_replaced_by_an_import() {
+        let dir = tempfile::tempdir().unwrap();
+        knowing_a_server(dir.path());
+        let entry = FakeEntry::default();
+        let mine = IdentityKey::generate();
+        entry.write(mine.seed().as_slice()).unwrap();
+        let refused = import_into(Some(&entry), dir.path(), &IdentityKey::generate()).unwrap_err();
+        assert!(refused.downcast_ref::<IdentityInUse>().is_some());
+        assert_eq!(entry.held().unwrap(), mine.seed().as_slice());
+        assert!(!dir.path().join(ENCRYPTION_KEY_FILE).exists());
     }
 
     #[test]

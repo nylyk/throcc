@@ -168,13 +168,16 @@
 		7C0000000000000000000052 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = throcc.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 58ZLB553RJ;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = throcc;
+				INFOPLIST_KEY_NSCameraUsageDescription = "throcc scans QR codes to bring your identity over from another device.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "throcc connects to voice servers on your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "throcc uses the microphone so people in your room hear you.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -185,6 +188,11 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"-weak_framework",
+					ScreenCaptureKit,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = cc.thro.throcc;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -196,13 +204,16 @@
 		7C0000000000000000000053 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = throcc.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 58ZLB553RJ;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = throcc;
+				INFOPLIST_KEY_NSCameraUsageDescription = "throcc scans QR codes to bring your identity over from another device.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "throcc connects to voice servers on your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "throcc uses the microphone so people in your room hear you.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -213,6 +224,11 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"-weak_framework",
+					ScreenCaptureKit,
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = cc.thro.throcc;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

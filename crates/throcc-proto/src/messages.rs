@@ -2,14 +2,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::framing::FrameError;
 use crate::ids::{Epoch, Hash, MediaId, Role, RoomId, UserId};
+use crate::limits::MAX_ADDRESS_BYTES;
 
 /// The protocol this build speaks.
-pub const PROTOCOL: u16 = 2;
-/// The oldest protocol a server of this build accepts. Protocol 2 dropped protocol 1.
-pub const MIN_PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
+/// The oldest protocol a server of this build accepts. Protocol 3 dropped protocol 2, as 2
+/// dropped 1.
+pub const MIN_PROTOCOL: u16 = 3;
 pub const MAX_AVATAR_BYTES: usize = 64 * 1024;
 pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_PASSWORD_CHARS: usize = 128;
+
+/// Whether `address` could name a server: 1 to [`MAX_ADDRESS_BYTES`] bytes without
+/// whitespace or control characters.
+pub fn valid_address(address: &str) -> bool {
+    (1..=MAX_ADDRESS_BYTES).contains(&address.len())
+        && !address.chars().any(|c| c.is_control() || c.is_whitespace())
+}
 
 /// `name` without surrounding whitespace, if that is 1 to [`MAX_NAME_CHARS`] characters,
 /// has nothing that hides or reorders text and shows at least one visible character.
@@ -118,6 +127,48 @@ pub struct PakeFinish {
     pub signature: Signature,
 }
 
+/// The server's answer once it knows who signs in: the account to sign our profile for, or a
+/// refusal.
+pub type AccountStep = Result<Account, AuthError>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub user: UserId,
+    /// The addresses this account's devices signed for this server, newest first, at most
+    /// [`MAX_SIGNED_ADDRESSES`](crate::limits::MAX_SIGNED_ADDRESSES).
+    pub addresses: Vec<SignedAddress>,
+}
+
+/// An address a device reached a server at, signed by the identity for that server and user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedAddress {
+    /// At most [`MAX_ADDRESS_BYTES`].
+    pub address: String,
+    #[serde(with = "sig")]
+    pub sig: Signature,
+}
+
+/// What a sign-in gives the server for the user id in its [`AccountStep`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileStep {
+    pub profile: SignedProfile,
+    /// The address this device reached the server at.
+    pub address: SignedAddress,
+}
+
+/// Our name and picture, as every sign-in gives them to the server before its [`Welcome`] and
+/// [`Request::SetProfile`] changes them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedProfile {
+    pub name: String,
+    /// At most [`MAX_AVATAR_BYTES`].
+    pub picture: Option<Vec<u8>>,
+    /// Our identity key's signature over `name` and the picture's hash for this server and
+    /// user.
+    #[serde(with = "sig")]
+    pub sig: Signature,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthResult {
     Ok(Box<Welcome>),
@@ -132,18 +183,6 @@ pub struct Welcome {
     pub presence: Vec<Presence>,
     pub placement: Placement,
     pub server: ServerProfile,
-    pub profile: UserProfile,
-}
-
-/// Our own name and picture, as the server keeps them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserProfile {
-    pub name: String,
-    pub avatar: Option<Hash>,
-    /// Our identity key's signature over `name` and `avatar` for this server and user, once
-    /// we have given one.
-    #[serde(with = "optional_sig")]
-    pub sig: Option<Signature>,
 }
 
 /// The server's own name and picture, which admins set.
@@ -171,6 +210,8 @@ pub enum AuthError {
     ServerFull,
     #[error("the name is empty, too long or hides text")]
     BadName,
+    #[error("the server refused your name, picture or their signature")]
+    BadProfile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,14 +234,7 @@ pub enum Request {
     },
     /// Moves us out of our room, into the lobby.
     LeaveRoom,
-    /// Sets our name and picture, signed by our identity key for this server and user.
-    SetProfile {
-        name: String,
-        avatar: Option<Hash>,
-        #[serde(with = "sig")]
-        sig: Signature,
-    },
-    UploadAvatar(Vec<u8>),
+    SetProfile(SignedProfile),
     FetchAvatar(Hash),
     SetEncryptionKey(SignedEncryptionKey),
     SetMedia(MediaState),
@@ -239,7 +273,8 @@ pub enum Request {
         cascade: bool,
     },
     SetServerName(Option<String>),
-    SetServerAvatar(Option<Hash>),
+    /// Sets the server's picture, at most [`MAX_AVATAR_BYTES`], or removes it with `None`.
+    SetServerAvatar(Option<Vec<u8>>),
     /// Moves `user` from `room` to the lobby. Managers and admins, on lower ranks only.
     KickFromRoom {
         user: UserId,
@@ -254,7 +289,6 @@ pub enum Response {
     Placement(Placement),
     Invite { code: String, expires: u64 },
     Users(Vec<User>),
-    AvatarHash(Hash),
     Avatar(Vec<u8>),
 }
 
@@ -433,10 +467,9 @@ pub struct Presence {
     pub role: Role,
     /// The identity key the server knows this user by, which `profile_sig` proves.
     pub identity_key: PublicKey,
-    /// The signature of `identity_key` over `name` and `avatar` for this server and user,
-    /// once they have given one.
-    #[serde(with = "optional_sig")]
-    pub profile_sig: Option<Signature>,
+    /// The signature of `identity_key` over `name` and `avatar` for this server and user.
+    #[serde(with = "sig")]
+    pub profile_sig: Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -491,26 +524,20 @@ mod sig {
     }
 }
 
-mod optional_sig {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    use super::Signature;
-
-    #[derive(Serialize, Deserialize)]
-    struct Sig(#[serde(with = "super::sig")] Signature);
-
-    pub fn serialize<S: Serializer>(sig: &Option<Signature>, s: S) -> Result<S::Ok, S::Error> {
-        sig.map(Sig).serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Signature>, D::Error> {
-        Ok(Option::<Sig>::deserialize(d)?.map(|Sig(sig)| sig))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_bounded_and_has_no_spaces_or_controls() {
+        assert!(valid_address("voice.example.net:8476"));
+        assert!(valid_address("[2001:db8::1]:8476"));
+        assert!(!valid_address(""));
+        assert!(!valid_address("voice example"));
+        assert!(!valid_address("voice\u{7}.example"));
+        assert!(valid_address(&"a".repeat(MAX_ADDRESS_BYTES)));
+        assert!(!valid_address(&"a".repeat(MAX_ADDRESS_BYTES + 1)));
+    }
 
     #[test]
     fn names_are_trimmed_and_bounded_in_characters() {

@@ -20,8 +20,9 @@ use throcc_client_core::state::BLOCKED_NAME;
 use throcc_proto::Fingerprint;
 
 use super::common::{
-    Typeset, avatar, caption, card, field_error, ghost_icon, key_cap, mono, primary, section,
-    slider_gain, slider_value, update_notice, volume_slider,
+    Typeset, avatar, caption, card, description, error_box, field_error, ghost_icon, key_cap,
+    key_seed, mono, primary, secondary, section, slider_gain, slider_value, update_notice,
+    volume_slider,
 };
 use super::page::{field, frame, nav, picture_editor, row, save_line, segmented, switch_row};
 use crate::app::{DeviceNames, PictureFor, Screen, SettingsPage, ThroccApp, typed_name};
@@ -119,8 +120,10 @@ fn profile(app: &mut ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
                 .gap_4()
                 .child(picture)
                 .child(field("Name", Input::new(&app.name)).children(name_error.map(field_error)))
+                .child(caption("Your profile is stored per device. Each server shows the name and picture from the device that last signed in there."))
                 .child(save),
         )
+        .child(export_card(app, cx))
         .into_any_element()
 }
 
@@ -518,6 +521,32 @@ fn audio(app: &mut ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
         .into_any_element()
 }
 
+fn export_card(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> Div {
+    let busy = app.preparing_export;
+    card()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(section("Use on Another Device"))
+        .child(description("Bring your identity, servers and the people you verified or blocked to another device. Scan the QR code with a phone, or import the file on any device. Anyone with the file and its code can sign in as you."))
+        .children(app.transfer_problem.clone().map(error_box))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    primary("export-qr", "Show QR Code")
+                        .disabled(busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.export_identity(false, cx))),
+                )
+                .child(
+                    secondary("export-file", "Share File")
+                        .disabled(busy)
+                        .on_click(cx.listener(|app, _, _, cx| app.export_identity(true, cx))),
+                ),
+        )
+}
+
 fn about(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
     let updates = card()
         .flex()
@@ -560,9 +589,14 @@ fn server_address(app: &ThroccApp, server: &Fingerprint) -> String {
 /// Everyone verified on this computer, on any server, each with the servers they were seen
 /// on and a way to take them off.
 fn verified(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
-    let people = app.verified.list();
-    let rows = people.iter().enumerate().map(|(i, person)| {
+    let rows = app.verified_people.iter().enumerate().map(|(i, look)| {
+        let person = &look.person;
         let key = person.key;
+        let name = if app.blocked.is_blocked(&key.0) {
+            BLOCKED_NAME.to_owned()
+        } else {
+            person.name.clone()
+        };
         let servers: Vec<String> = person
             .servers
             .iter()
@@ -574,17 +608,20 @@ fn verified(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
             .gap_3()
             .min_h(theme::TOUCH)
             .px_2()
+            .child(avatar(
+                &name,
+                key_seed(&key),
+                look.picture.clone(),
+                px(26.),
+                false,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().child(if app.blocked.is_blocked(&key.0) {
-                        BLOCKED_NAME.to_owned()
-                    } else {
-                        person.name.clone()
-                    }))
+                    .child(div().truncate().child(name))
                     .child(
                         div()
                             .child(servers.join(", "))
@@ -611,10 +648,10 @@ fn verified(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(section("People that you have verified"))
+        .child(section("People you verified on this device"))
         .children(rows)
         .children(
-            people.is_empty().then(|| {
+            app.verified_people.is_empty().then(|| {
                 caption("Nobody yet. Compare safety numbers with someone to verify them.")
             }),
         )
@@ -628,7 +665,6 @@ fn blocked(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
     let rows = app.blocked_people.iter().enumerate().map(|(i, look)| {
         let person = &look.person;
         let key = person.key;
-        let seed = u64::from_le_bytes(key.0.first_chunk().copied().unwrap_or_default());
         div()
             .flex()
             .items_center()
@@ -637,7 +673,7 @@ fn blocked(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
             .px_2()
             .child(avatar(
                 &person.name,
-                seed,
+                key_seed(&key),
                 look.picture.clone(),
                 px(26.),
                 false,
@@ -675,7 +711,7 @@ fn blocked(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child(section("People that you have blocked"))
+        .child(section("People you blocked on this device"))
         .children(rows)
         .children(
             app.blocked_people

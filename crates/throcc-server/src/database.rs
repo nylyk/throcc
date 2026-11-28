@@ -5,7 +5,10 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use throcc_proto::ids::{Epoch, Hash, MediaId, Role, RoomId, UserId};
-use throcc_proto::messages::{PublicKey, ServerProfile, Signature, SignedEncryptionKey, User};
+use throcc_proto::limits::MAX_SIGNED_ADDRESSES;
+use throcc_proto::messages::{
+    PublicKey, ServerProfile, Signature, SignedAddress, SignedEncryptionKey, User,
+};
 
 use crate::files;
 
@@ -45,7 +48,7 @@ type Migration = fn(&Transaction) -> rusqlite::Result<()>;
 
 /// Migration `i` moves the schema from version `i` to `i + 1`, kept in `PRAGMA user_version`.
 /// Version 1 is the schema throcc 0.1 shipped; changing the schema means adding a migration.
-const MIGRATIONS: [Migration; 2] = [to_v1, to_v2];
+const MIGRATIONS: [Migration; 3] = [to_v1, to_v2, to_v3];
 
 /// Creates the first schema in an empty database.
 fn to_v1(tx: &Transaction) -> rusqlite::Result<()> {
@@ -55,6 +58,19 @@ fn to_v1(tx: &Transaction) -> rusqlite::Result<()> {
 /// Keeps each user's signature over their name and picture.
 fn to_v2(tx: &Transaction) -> rusqlite::Result<()> {
     tx.execute_batch("ALTER TABLE users ADD COLUMN profile_sig BLOB")
+}
+
+/// Keeps the addresses each user's devices signed for this server.
+fn to_v3(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE addresses (
+            user INTEGER NOT NULL,
+            address TEXT NOT NULL,
+            sig BLOB NOT NULL,
+            signed_at INTEGER NOT NULL,
+            PRIMARY KEY (user, address)
+        )",
+    )
 }
 
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -96,8 +112,6 @@ pub struct UserRow {
     pub encryption_key: Option<SignedEncryptionKey>,
     pub name: String,
     pub avatar: Option<Hash>,
-    /// The identity key's signature over `name` and `avatar`, once the user has given one.
-    pub profile_sig: Option<Signature>,
     pub role: Role,
     pub invited_by: Option<UserId>,
     pub created_at: u64,
@@ -355,6 +369,45 @@ impl Database {
         Ok(())
     }
 
+    /// Keeps `address`, signed by `user`'s identity, as the newest they reach this server at,
+    /// even when the clock went back, and only the newest [`MAX_SIGNED_ADDRESSES`] of theirs.
+    pub fn keep_address(&mut self, user: UserId, address: &SignedAddress, now: u64) -> Result<()> {
+        let tx = self.write()?;
+        let newest: Option<i64> = tx.query_row(
+            "SELECT MAX(signed_at) FROM addresses WHERE user = ?1",
+            [user.0 as i64],
+            |r| r.get(0),
+        )?;
+        let signed_at = newest.map_or(now as i64, |newest| (now as i64).max(newest + 1));
+        tx.execute(
+            "INSERT INTO addresses (user, address, sig, signed_at)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)
+             ON CONFLICT (user, address) DO UPDATE SET sig = excluded.sig, signed_at = excluded.signed_at",
+            params![user.0 as i64, address.address, address.sig.as_slice(), signed_at],
+        )?;
+        tx.execute(
+            "DELETE FROM addresses WHERE user = ?1 AND rowid NOT IN
+             (SELECT rowid FROM addresses WHERE user = ?1 ORDER BY signed_at DESC, rowid DESC LIMIT ?2)",
+            params![user.0 as i64, MAX_SIGNED_ADDRESSES as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The addresses `user`'s identity signed for this server, newest first.
+    pub fn signed_addresses(&self, user: UserId) -> Result<Vec<SignedAddress>> {
+        let mut statement = self.conn.prepare(
+            "SELECT address, sig FROM addresses WHERE user = ?1 ORDER BY signed_at DESC, rowid DESC",
+        )?;
+        let rows = statement.query_map([user.0 as i64], |r| {
+            Ok(SignedAddress {
+                address: r.get(0)?,
+                sig: fixed(r.get(1)?)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_role(&self, user: UserId, role: Role) -> Result<()> {
         self.conn.execute(
             "UPDATE users SET role = ?1 WHERE id = ?2",
@@ -571,22 +624,23 @@ impl Database {
         let row = self
             .conn
             .query_row(
-                "SELECT name, avatar_hash FROM server_profile WHERE id = 0",
+                "SELECT p.name, p.avatar_hash, substr(b.bytes, 1, 3) FROM server_profile p
+                 LEFT JOIN blobs b ON b.hash = p.avatar_hash WHERE p.id = 0",
                 [],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
                         r.get::<_, Option<Vec<u8>>>(1)?,
+                        r.get::<_, Option<Vec<u8>>>(2)?,
                     ))
                 },
             )
             .optional()?;
-        Ok(
-            row.map_or_else(ServerProfile::default, |(name, avatar)| ServerProfile {
-                name,
-                avatar: hash_column(avatar),
-            }),
-        )
+        let Some((name, avatar, avatar_start)) = row else {
+            return Ok(ServerProfile::default());
+        };
+        let avatar = hash_column(avatar).filter(|_| avatar_start.is_some_and(|b| is_jpeg(&b)));
+        Ok(ServerProfile { name, avatar })
     }
 
     pub fn set_server_name(&self, name: Option<&str>) -> Result<()> {
@@ -631,6 +685,11 @@ impl Database {
     }
 }
 
+/// Whether `bytes` start the way every JPEG does.
+pub(crate) fn is_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8, 0xff])
+}
+
 fn check_private_files(database: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut file = database.as_os_str().to_owned();
@@ -640,7 +699,7 @@ fn check_private_files(database: &Path) -> Result<()> {
     Ok(())
 }
 
-const USER_SELECT: &str = "SELECT id, pubkey, encryption_key, encryption_key_sig, encryption_key_not_after, name, avatar_hash, role, invited_by, created_at, profile_sig FROM users";
+const USER_SELECT: &str = "SELECT id, pubkey, encryption_key, encryption_key_sig, encryption_key_not_after, name, avatar_hash, role, invited_by, created_at FROM users";
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
     let encryption_key: Option<Vec<u8>> = r.get(2)?;
@@ -663,9 +722,6 @@ fn user_row(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
         encryption_key,
         name: r.get(5)?,
         avatar: hash_column(r.get(6)?),
-        profile_sig: r
-            .get::<_, Option<Vec<u8>>>(10)?
-            .and_then(|sig| sig.try_into().ok()),
         role: Role::from_rank(r.get(7)?).unwrap_or(Role::User),
         invited_by: r.get::<_, Option<i64>>(8)?.map(|id| UserId(id as u64)),
         created_at: r.get::<_, i64>(9)? as u64,
@@ -702,6 +758,7 @@ fn remove_one(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
         [id],
     )?;
     tx.execute("DELETE FROM invites WHERE minted_by = ?1", [id])?;
+    tx.execute("DELETE FROM addresses WHERE user = ?1", [id])?;
     tx.execute("DELETE FROM users WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -731,6 +788,57 @@ mod tests {
     }
 
     #[test]
+    fn a_version_2_database_gains_signed_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE addresses; PRAGMA user_version = 2")
+            .unwrap();
+        let mut db = Database::open(&path).unwrap();
+        let user = enroll(&mut db, 1, None);
+        let signed = SignedAddress {
+            address: "a".into(),
+            sig: [1; 64],
+        };
+        db.keep_address(user, &signed, 100).unwrap();
+        assert_eq!(db.signed_addresses(user).unwrap(), [signed]);
+    }
+
+    #[test]
+    fn a_user_keeps_their_newest_signed_addresses() {
+        let mut db = Database::open_in_memory().unwrap();
+        let (mara, teo) = (enroll(&mut db, 1, None), enroll(&mut db, 2, None));
+        assert!(db.signed_addresses(mara).unwrap().is_empty());
+        let signed = |address: &str, sig: u8| SignedAddress {
+            address: address.into(),
+            sig: [sig; 64],
+        };
+        for i in 0..MAX_SIGNED_ADDRESSES as u8 + 2 {
+            db.keep_address(mara, &signed(&format!("a{i}"), i), 100 + u64::from(i))
+                .unwrap();
+        }
+        db.keep_address(mara, &signed("a3", 9), 500).unwrap();
+        db.keep_address(teo, &signed("t", 1), 100).unwrap();
+        let kept = db.signed_addresses(mara).unwrap();
+        assert_eq!(kept.len(), MAX_SIGNED_ADDRESSES);
+        assert_eq!(kept[0], signed("a3", 9));
+        assert_eq!(kept[1].address, "a9");
+        assert!(!kept.iter().any(|a| a.address == "a1"));
+        assert!(kept.iter().any(|a| a.address == "a2"));
+        assert_eq!(db.signed_addresses(teo).unwrap(), [signed("t", 1)]);
+
+        db.keep_address(teo, &signed("late", 2), 50).unwrap();
+        assert_eq!(db.signed_addresses(teo).unwrap()[0].address, "late");
+
+        db.remove_users(&[mara]).unwrap();
+        assert!(db.signed_addresses(mara).unwrap().is_empty());
+        db.keep_address(mara, &signed("after", 3), 600).unwrap();
+        assert!(db.signed_addresses(mara).unwrap().is_empty());
+    }
+
+    #[test]
     fn enrolling_counts_as_seen_signing_in_moves_it_and_admins_are_never_unseen() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Database::open(&dir.path().join("db")).unwrap();
@@ -756,6 +864,8 @@ mod tests {
             name: Some("Moss".into()),
             avatar: Some(Hash([7; 32])),
         };
+        db.put_blob(&Hash([7; 32]), b"\xff\xd8\xff\xe0 jpeg", 100)
+            .unwrap();
         db.set_server_avatar(profile.avatar).unwrap();
         db.set_server_name(profile.name.as_deref()).unwrap();
         drop(db);
@@ -763,6 +873,17 @@ mod tests {
             Database::open(&path).unwrap().server_profile().unwrap(),
             profile
         );
+    }
+
+    #[test]
+    fn a_server_picture_that_is_no_jpeg_counts_as_none() {
+        let db = Database::open_in_memory().unwrap();
+        db.put_blob(&Hash([7; 32]), b"\x89PNG\r\n\x1a\n", 100)
+            .unwrap();
+        db.set_server_avatar(Some(Hash([7; 32]))).unwrap();
+        assert_eq!(db.server_profile().unwrap().avatar, None);
+        db.set_server_avatar(Some(Hash([8; 32]))).unwrap();
+        assert_eq!(db.server_profile().unwrap().avatar, None);
     }
 
     #[cfg(unix)]
@@ -890,8 +1011,11 @@ mod tests {
         let path = dir.path().join("db");
         drop(Database::open(&path).unwrap());
         let v1 = Connection::open(&path).unwrap();
-        v1.execute_batch("ALTER TABLE users DROP COLUMN profile_sig; PRAGMA user_version = 1")
-            .unwrap();
+        v1.execute_batch(
+            "DROP TABLE addresses; ALTER TABLE users DROP COLUMN profile_sig;
+             PRAGMA user_version = 1",
+        )
+        .unwrap();
         v1.execute(
             "INSERT INTO users (pubkey, name, role, created_at, last_seen) VALUES (?1, 'Ilse', 0, 1, 1)",
             [[1u8; 32].as_slice()],
@@ -900,12 +1024,18 @@ mod tests {
         drop(v1);
         let db = Database::open(&path).unwrap();
         let user = db.user_by_pubkey(&[1; 32]).unwrap().unwrap();
-        assert_eq!((user.name.as_str(), user.profile_sig), ("Ilse", None));
+        let profile_sig = || {
+            db.conn
+                .query_row(
+                    "SELECT profile_sig FROM users WHERE id = ?1",
+                    [user.id.0 as i64],
+                    |r| r.get::<_, Option<Vec<u8>>>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!((user.name.as_str(), profile_sig()), ("Ilse", None));
         db.set_profile(user.id, "Ilse", None, &[7; 64]).unwrap();
-        assert_eq!(
-            db.user(user.id).unwrap().unwrap().profile_sig,
-            Some([7; 64])
-        );
+        assert_eq!(profile_sig(), Some(vec![7; 64]));
     }
 
     #[test]

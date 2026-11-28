@@ -33,8 +33,8 @@ impl KnownServers {
         self.pins.iter().map(|(a, f)| (a.as_str(), *f))
     }
 
-    /// Pins `fingerprint` for `address`, after enrolling there or when the user trusts the
-    /// new key it presents.
+    /// Pins `fingerprint` for `address`, after enrolling there or after the server proved it
+    /// holds our account at that address.
     pub fn trust(&mut self, address: &str, fingerprint: Fingerprint) -> Result<()> {
         self.pins.insert(address.to_owned(), fingerprint);
         Servers::update(&self.dir, |s| {
@@ -51,11 +51,14 @@ impl KnownServers {
         })
     }
 
-    /// Takes every server off the list, as when starting over with a new identity they don't
-    /// know. What is kept for their keys stays.
+    /// Takes every server off the list with what is kept for each, as when starting over
+    /// with a new identity they don't know.
     pub fn forget_all(&mut self) -> Result<()> {
         self.pins.clear();
-        Servers::update(&self.dir, |s| s.known.clear())
+        Servers::update(&self.dir, |s| {
+            s.known.clear();
+            s.servers.clear();
+        })
     }
 
     /// Takes `address` off the list after the user left that server. What is kept for its
