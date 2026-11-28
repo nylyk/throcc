@@ -170,8 +170,14 @@ class VoiceService : Service() {
     /** Takes the screen the `share` intent's consent gives, which the system only hands to a service in the
      *  foreground for it, and shares it. */
     private fun share(model: AppModel, share: Intent) {
-        val withMic = withMic ?: return
-        val consent = IntentCompat.getParcelableExtra(share, "consent", Intent::class.java) ?: return
+        val withMic = withMic
+        val consent = IntentCompat.getParcelableExtra(share, "consent", Intent::class.java)
+        if (withMic == null || consent == null) {
+            // Android kills the app when a service started with startForegroundService never calls startForeground.
+            promote(notification(described(model.state.value)), withMic ?: false)
+            if (withMic == null) stopSelf()
+            return
+        }
         projecting = true
         val projection = if (promote(notification(described(model.state.value)), withMic)) {
             getSystemService(MediaProjectionManager::class.java).getMediaProjection(share.getIntExtra("code", 0), consent)
