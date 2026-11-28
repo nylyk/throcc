@@ -8284,7 +8284,7 @@ dependencies = [
 
 [[package]]
 name = "throcc-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -8427,7 +8427,7 @@ dependencies = [
 
 [[package]]
 name = "throcc-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arc-swap",
