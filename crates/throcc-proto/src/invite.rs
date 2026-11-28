@@ -3,6 +3,8 @@ use std::str::FromStr;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
+use crate::limits::MAX_ADDRESS_BYTES;
+
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const ID_CHARS: usize = 3;
 pub const SECRET_CHARS: usize = 5;
@@ -77,7 +79,6 @@ pub struct InviteLink {
 
 const WEB_LINK: &str = "https://thro.cc/join#";
 const DESKTOP_LINK: &str = "throcc://join#";
-const MAX_ADDRESS_BYTES: usize = 255;
 const KEPT_IN_ADDRESS: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
