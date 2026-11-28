@@ -1973,10 +1973,14 @@ impl ThroccApp {
     }
 
     /// Looks for the identity again after the keychain seemed to have lost it, as the human
-    /// may have unlocked or started their keychain since.
+    /// may have unlocked or started their keychain since. An invite link that waited for the
+    /// dialog fills in Add Server for the human to join with instead.
     pub fn try_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_dialog(None, cx);
-        self.join(window, cx);
+        match self.pending_invite.take() {
+            Some(link) => self.open_invite(link, window, cx),
+            None => self.join(window, cx),
+        }
     }
 
     /// Forgets every known server and starts a new identity, as the human chose to after the
