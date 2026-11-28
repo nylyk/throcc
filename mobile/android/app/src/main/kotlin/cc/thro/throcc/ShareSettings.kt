@@ -96,7 +96,7 @@ private fun ShareSettings(model: AppModel, start: () -> Unit) {
                     model.shareChoice = fitShareChoice(choice.copy(height = it))
                 }
                 Text("Frame rate", style = heading)
-                Choices(shareFrameRates().map { it.toUByte() }.map { it to "$it fps" }, choice.fps) {
+                Choices(shareFrameRates().map { it.toUByte().let { fps -> fps to "$fps fps" } }, choice.fps) {
                     model.shareChoice = fitShareChoice(choice.copy(fps = it))
                 }
                 Column {

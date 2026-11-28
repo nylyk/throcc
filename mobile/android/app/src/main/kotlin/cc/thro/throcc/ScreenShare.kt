@@ -28,7 +28,7 @@ object ScreenShare {
     external fun pushSound(samples: FloatArray, at: Long)
 }
 
-private const val SAMPLE_RATE = 48_000
+internal const val SAMPLE_RATE = 48_000
 private const val CHUNK_FRAMES = SAMPLE_RATE / 50
 
 /** The screen the person agreed to share, `width`×`height` pixels as `displays` shows it now, drawn into the
@@ -124,7 +124,7 @@ class SharedScreen(
             val at = if (sound.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
                 stamp.nanoTime + (frames - stamp.framePosition) * 1_000_000_000L / SAMPLE_RATE
             } else {
-                System.nanoTime() - 20_000_000L
+                System.nanoTime() - CHUNK_FRAMES * 1_000_000_000L / SAMPLE_RATE
             }
             ScreenShare.pushSound(chunk, at)
             frames += CHUNK_FRAMES
