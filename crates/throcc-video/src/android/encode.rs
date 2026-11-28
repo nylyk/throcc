@@ -10,7 +10,6 @@ use super::codec::mime;
 use crate::frame::VideoFrame;
 use crate::{EncodeError, EncodedUnit, EncoderConfig, switches};
 
-/// The encoders tried in order: HEVC, then H.264.
 const LADDER: &[Codec] = &[Codec::Hevc, Codec::H264];
 /// A GOP cap of this many seconds bounds how long a picture stays broken without a request.
 const GOP_SECONDS: i32 = 4;

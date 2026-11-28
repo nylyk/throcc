@@ -171,17 +171,11 @@ impl Turn {
         }
     }
 
-    /// Whether the picture lies on its side, so upright it is as wide as it is tall now.
-    pub fn sideways(self) -> bool {
-        matches!(self, Self::Clockwise | Self::Counterclockwise)
-    }
-
     /// The size of a `width`×`height` picture once upright.
     pub fn upright_size(self, (width, height): (usize, usize)) -> (usize, usize) {
-        if self.sideways() {
-            (height, width)
-        } else {
-            (width, height)
+        match self {
+            Self::Clockwise | Self::Counterclockwise => (height, width),
+            Self::Upright | Self::HalfTurn => (width, height),
         }
     }
 }
