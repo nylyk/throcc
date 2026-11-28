@@ -68,7 +68,7 @@ pub fn render(app: &mut ThroccApp, dialog: Dialog, cx: &mut Context<ThroccApp>) 
         .bg(theme::scrim())
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| app.dismiss_dialog(cx)),
+            cx.listener(|app, _, window, cx| app.dismiss_dialog(window, cx)),
         )
         .flex()
         .items_center()
@@ -235,7 +235,8 @@ fn room_password(
 }
 
 fn close_button(label: &'static str, cx: &mut Context<ThroccApp>) -> Button {
-    secondary("close-dialog", label).on_click(cx.listener(|app, _, _, cx| app.dismiss_dialog(cx)))
+    secondary("close-dialog", label)
+        .on_click(cx.listener(|app, _, window, cx| app.dismiss_dialog(window, cx)))
 }
 
 fn warning_box() -> Div {
@@ -887,7 +888,7 @@ fn identity_still_missing(app: &ThroccApp, cx: &mut Context<ThroccApp>) -> AnyEl
                         if running { "Starting Over…" } else { "Start Over" },
                     )
                     .disabled(running)
-                    .on_click(cx.listener(|app, _, window, cx| app.start_over(window, cx))),
+                    .on_click(cx.listener(|app, _, _, cx| app.start_over(cx))),
                 ),
         )
         .into_any_element()

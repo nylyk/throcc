@@ -1352,11 +1352,14 @@ impl ThroccApp {
     }
 
     /// Closes the dialog the user dismissed, unless it waits for starting over or an import
-    /// to finish.
-    pub fn dismiss_dialog(&mut self, cx: &mut Context<Self>) {
+    /// to finish, then opens an invite link that waited for it.
+    pub fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let importing = self.importing.as_ref().is_some_and(|i| i.running);
         if self.start_over != StartOver::Running && !importing {
             self.set_dialog(None, cx);
+            if let Some(link) = self.pending_invite.take() {
+                self.open_invite(link, window, cx);
+            }
         }
     }
 
@@ -1961,7 +1964,7 @@ impl ThroccApp {
     }
 
     fn open_invite(&mut self, link: InviteLink, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screen == Screen::Onboarding || self.start_over == StartOver::Running {
+        if self.screen == Screen::Onboarding || self.dialog == Some(Dialog::IdentityMissing) {
             self.pending_invite = Some(link);
             return;
         }
@@ -1978,7 +1981,7 @@ impl ThroccApp {
 
     /// Forgets every known server and starts a new identity, as the human chose to after the
     /// keychain lost the old one, unless the keychain holds it again by now.
-    pub fn start_over(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn start_over(&mut self, cx: &mut Context<Self>) {
         if self.start_over == StartOver::Running {
             return;
         }
@@ -1993,17 +1996,14 @@ impl ThroccApp {
         let starting = cx
             .background_executor()
             .spawn(async { Keystore::start_over().map(|(_, started)| started) });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let started = starting.await;
-            this.update_in(cx, |app, window, cx| {
+            this.update(cx, |app, cx| {
                 app.reload_known_servers();
                 app.start_over = match started {
                     Ok(started) => StartOver::Done(started),
                     Err(e) => StartOver::Failed(format!("Couldn’t start over: {e:#}")),
                 };
-                if let Some(link) = app.pending_invite.take() {
-                    app.open_invite(link, window, cx);
-                }
                 cx.notify();
             })
             .ok();
@@ -2505,7 +2505,7 @@ impl ThroccApp {
         if self.dialog.is_none() && self.fullscreen.is_some() {
             self.exit_fullscreen(window, cx);
         }
-        self.dismiss_dialog(cx);
+        self.dismiss_dialog(window, cx);
     }
 }
 
