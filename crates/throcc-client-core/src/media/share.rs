@@ -525,7 +525,9 @@ impl Sending {
         {
             self.pixel_buffers = self.encoder.takes_pixel_buffers();
         }
-        self.last = Last::Nothing;
+        if !matches!(self.last, Last::Memory) {
+            self.last = Last::Nothing;
+        }
         self.turns
             .send_modify(|config| *config = encoded_as(*config, &self.encoder, (width, height)));
         info!(width, height, encoder = self.encoder.name(), "share turned");
