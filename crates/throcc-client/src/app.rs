@@ -1953,7 +1953,7 @@ impl ThroccApp {
     }
 
     /// Fills in Add Server from an invite `link`, once onboarding is through.
-    pub fn open_invite_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_invite_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
         match link.parse() {
             Ok(link) => self.open_invite(link, window, cx),
             Err(e) => tracing::warn!("ignored a link: {e}"),
