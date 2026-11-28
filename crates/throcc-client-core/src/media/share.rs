@@ -525,7 +525,13 @@ impl Sending {
         {
             self.pixel_buffers = self.encoder.takes_pixel_buffers();
         }
-        if !matches!(self.last, Last::Memory) {
+        let resendable = match self.last {
+            Last::Memory => true,
+            #[cfg(screen_capture_kit)]
+            Last::PixelBuffer(_) => self.pixel_buffers,
+            _ => false,
+        };
+        if !resendable {
             self.last = Last::Nothing;
         }
         self.turns
