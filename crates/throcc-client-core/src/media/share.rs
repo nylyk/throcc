@@ -456,13 +456,17 @@ impl Sending {
     }
 
     /// Sends what the encoder made of the pictures drawn into its surface, waiting a moment
-    /// for them. True while the encoder runs, which takes every picture there is.
+    /// for them. True while the encoder runs, which takes every picture there is. A failed
+    /// encoder ends the share.
     #[cfg(target_os = "android")]
     fn send_drained(&mut self) -> bool {
         let capture = &mut self.capture;
         match self.encoder.drain(IDLE, |at| capture.stamp(at)) {
             Ok(units) => self.send_units(units),
-            Err(e) => warn!("encoding failed: {e}"),
+            Err(e) => {
+                warn!("the encoder failed, so the share ends: {e}");
+                self.stop.store(true, Ordering::Relaxed);
+            }
         }
         true
     }

@@ -275,7 +275,7 @@ fn ticks(elapsed: Duration, hz: u32) -> u64 {
 
 /// The timestamps of up to `want` frames captured within five seconds, the last copied
 /// one in `frame`. Frames in GPU memory count but aren't copied.
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 fn frames_within(capture: &mut dyn Capture, frame: &mut VideoFrame, want: usize) -> Vec<u32> {
     let mut timestamps = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
