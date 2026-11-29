@@ -344,6 +344,65 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/throcc.mobileprovision" "$RUNNER_TEMP/app-store.p8"
 
+  # F-Droid builds the APK again in its own place and ships it only if it matches ours.
+  android-reproducible:
+    if: ${{ !startsWith(github.ref, 'refs/tags/client-v') && !startsWith(github.ref, 'refs/tags/ios-v') }}
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: elsewhere
+      - name: host libraries for uniffi-bindgen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev \
+            meson ninja-build nasm
+      - run: rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
+        working-directory: elsewhere
+      - run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          cargo install cargo-about --locked --version 0.9.3 --features cli
+          pipx install apksigcopier==1.1.1
+      - name: NDK and JDK
+        working-directory: elsewhere
+        run: |
+          ndk=$(sed -n 's/^ *ndkVersion = "\(.*\)"$/\1/p' mobile/android/app/build.gradle.kts)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" >/dev/null
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >>"$GITHUB_ENV"
+          echo "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)" >>"$GITHUB_PATH"
+      - name: build
+        working-directory: elsewhere
+        shell: bash
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo
+        run: |
+          ./scripts/ci-run.sh packaging/licenses/notices.sh android
+          mkdir -p mobile/android/app/src/main/assets
+          cp packaging/licenses/android-notices.txt mobile/android/app/src/main/assets/THIRD-PARTY-NOTICES.txt
+          ./scripts/ci-run.sh mobile/android/gradlew -p mobile/android assembleRelease
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: throcc-android
+          path: out
+      - name: compare
+        env:
+          SIGNED: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+        run: |
+          rebuilt=elsewhere/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if [ "$SIGNED" = true ]; then
+            apksigcopier compare out/throcc.apk "$rebuilt" && exit 0
+          else
+            cmp out/throcc.apk "$rebuilt" && exit 0
+          fi
+          mkdir ours rebuilt
+          unzip -q out/throcc.apk -d ours
+          unzip -q "$rebuilt" -d rebuilt
+          diff -rq ours rebuilt || true
+          echo "::error::the APK does not reproduce"
+          exit 1
+
   release:
     if: startsWith(github.ref, 'refs/tags/client-v')
     needs: [macos-app, windows-app, flatpak]
