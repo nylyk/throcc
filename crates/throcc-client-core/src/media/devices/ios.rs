@@ -4,14 +4,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use objc2_audio_toolbox::{
-    AURenderCallbackStruct, AudioComponentDescription, AudioComponentFindNext,
+    AURenderCallbackStruct, AUVoiceIOOtherAudioDuckingConfiguration,
+    AUVoiceIOOtherAudioDuckingLevel, AudioComponentDescription, AudioComponentFindNext,
     AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioOutputUnitStart,
     AudioOutputUnitStop, AudioUnit, AudioUnitInitialize, AudioUnitPropertyID, AudioUnitRender,
     AudioUnitRenderActionFlags, AudioUnitScope, AudioUnitSetProperty, AudioUnitUninitialize,
-    kAudioOutputUnitProperty_EnableIO, kAudioOutputUnitProperty_SetInputCallback,
-    kAudioUnitManufacturer_Apple, kAudioUnitProperty_SetRenderCallback,
-    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input,
-    kAudioUnitScope_Output, kAudioUnitType_Output,
+    kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioOutputUnitProperty_EnableIO,
+    kAudioOutputUnitProperty_SetInputCallback, kAudioUnitManufacturer_Apple,
+    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global,
+    kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitSubType_VoiceProcessingIO,
+    kAudioUnitType_Output,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -80,7 +82,13 @@ pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
     let (playback, playback_ring) =
         rtrb::RingBuffer::new((SAMPLE_RATE * PLAYBACK_RING_MS / 1000) as usize * 2);
 
-    let unit = new_unit()?;
+    // Only voice processing hears what other apps play, so only it keeps their sound out of
+    // the mic. The capture chain's echo canceller hears the room alone.
+    let unit = new_unit(if with_mic {
+        kAudioUnitSubType_VoiceProcessingIO
+    } else {
+        REMOTE_IO
+    })?;
     let speaker = Box::into_raw(Box::new(Speaker {
         ring: playback_ring,
         counters: counters.clone(),
@@ -117,6 +125,17 @@ pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
         &plays,
     )?;
     if with_mic {
+        let least_ducking = AUVoiceIOOtherAudioDuckingConfiguration {
+            mEnableAdvancedDucking: 1,
+            mDuckingLevel: AUVoiceIOOtherAudioDuckingLevel::Min,
+        };
+        set(
+            unit,
+            kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
+            kAudioUnitScope_Global,
+            0,
+            &least_ducking,
+        )?;
         let on: u32 = 1;
         set(
             unit,
@@ -163,10 +182,10 @@ pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
     })
 }
 
-fn new_unit() -> Result<AudioUnit, DeviceError> {
+fn new_unit(sub_type: u32) -> Result<AudioUnit, DeviceError> {
     let mut wanted = AudioComponentDescription {
         componentType: kAudioUnitType_Output,
-        componentSubType: REMOTE_IO,
+        componentSubType: sub_type,
         componentManufacturer: kAudioUnitManufacturer_Apple,
         componentFlags: 0,
         componentFlagsMask: 0,
