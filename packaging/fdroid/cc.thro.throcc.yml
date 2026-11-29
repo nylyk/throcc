@@ -1,0 +1,46 @@
+Categories:
+  - Voice & Video Chat
+License: AGPL-3.0-or-later
+SourceCode: https://github.com/nylyk/throcc
+IssueTracker: https://github.com/nylyk/throcc/issues
+Changelog: https://github.com/nylyk/throcc/releases
+
+AutoName: throcc
+
+RepoType: git
+Repo: https://github.com/nylyk/throcc.git
+Binaries: https://github.com/nylyk/throcc/releases/download/android-v%v/throcc.apk
+
+Builds:
+  - versionName: 0.1.0
+    versionCode: 1
+    commit: android-v0.1.0
+    subdir: mobile/android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev pkg-config
+        meson ninja-build nasm
+    output: build/outputs/apk/release/app-release-unsigned.apk
+    srclibs:
+      - rustup@1.29.3
+    build:
+      - bash $$rustup$$/rustup-init.sh -y --default-toolchain none --profile minimal
+      - source $HOME/.cargo/env
+      - cd ../../..
+      - rustup toolchain install
+      - rustup target add aarch64-linux-android x86_64-linux-android
+      - cargo install cargo-ndk --version 4.1.2 --locked
+      - cargo install cargo-about --version 0.9.3 --locked --features cli
+      - packaging/licenses/notices.sh android
+      - mkdir -p mobile/android/app/src/main/assets
+      - cp packaging/licenses/android-notices.txt mobile/android/app/src/main/assets/THIRD-PARTY-NOTICES.txt
+    ndk: 30.0.16248370
+    gradle:
+      - yes
+
+AllowedAPKSigningKeys: af1299bbef76a15d7b542149bbe20e3590e7485c82b12d122c9ba8c668f4becb
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^android-v[0-9.]+$
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1
