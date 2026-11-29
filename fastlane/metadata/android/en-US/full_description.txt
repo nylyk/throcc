@@ -1,0 +1,9 @@
+throcc is voice and screen share on your own server. Rooms stay open, and people come and go as they like.
+
+• Rooms of up to 30 people with low-latency voice, echo cancellation and noise suppression.
+• Watch screen shares up to 1440p60, and share your own screen with its sound.
+• All media is end-to-end encrypted. The server only relays the media but can't read it. Profiles are not encrypted.
+• Safety numbers let you verify who you talk to.
+• Bring your identity over from another device with a QR code.
+
+throcc needs a throcc server, which runs from one Docker image. Join it with its address and an invite code, or open an invite link.
