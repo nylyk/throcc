@@ -29,6 +29,12 @@ android {
         compose = true
     }
 
+    // F-Droid rejects the dependency list Google encrypts into the signing block.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     val keystore = providers.environmentVariable("ANDROID_KEYSTORE_FILE")
     if (keystore.isPresent) {
         val password = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").get()
@@ -78,14 +84,18 @@ abstract class BuildCore @Inject constructor(private val exec: ExecOperations) :
 
     @TaskAction
     fun build() {
-        val codecs = codecs()
+        // F-Droid reproduces the APK only if the core embeds no path of the machine building it.
+        val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
+        val environment = codecs().mapValues { (name, value) ->
+            if (name.endsWith("_RUSTFLAGS")) "$value --remap-path-prefix=$cargoHome=/cargo" else value
+        }
         val targets = abis.get().flatMap { listOf("-t", it) }
         cargo(
-            codecs, "ndk", *targets.toTypedArray(), "-P", "31", "-o", libraries.get().asFile.path,
+            environment, "ndk", *targets.toTypedArray(), "-P", "31", "-o", libraries.get().asFile.path,
             "build", "--locked", "-p", "throcc-mobile", "--release",
         )
         cargo(
-            codecs, "run", "--locked", "-p", "throcc-mobile", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
+            environment, "run", "--locked", "-p", "throcc-mobile", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
             "generate", "--language", "kotlin", "--no-format", "--out-dir", bindings.get().asFile.path,
             libraries.file("${abis.get().first()}/libthrocc_mobile.so").get().asFile.path,
         )
