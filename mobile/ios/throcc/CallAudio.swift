@@ -141,9 +141,9 @@ final class CallAudio {
         failed = await !run { [core, withMic] in
             let session = AVAudioSession.sharedInstance()
             if withMic {
-                try session.setCategory(.playAndRecord, options: [.allowBluetoothA2DP, .defaultToSpeaker])
+                try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker])
             } else {
-                try session.setCategory(.playback)
+                try session.setCategory(.playback, options: .mixWithOthers)
             }
             try session.setActive(true)
             try core.openAudio(withMic: withMic)
