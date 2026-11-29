@@ -18,8 +18,8 @@ Builds:
     subdir: mobile/android/app
     sudo:
       - apt-get update
-      - apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev pkg-config
-        meson ninja-build nasm
+      - apt-get install -y build-essential pkg-config libclang-dev libasound2-dev libdbus-1-dev
+        libpipewire-0.3-dev meson ninja-build nasm
     output: build/outputs/apk/release/app-release-unsigned.apk
     srclibs:
       - rustup@1.29.3
