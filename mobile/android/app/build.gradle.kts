@@ -82,12 +82,13 @@ abstract class BuildCore @Inject constructor(private val exec: ExecOperations) :
     @get:OutputDirectory
     abstract val bindings: DirectoryProperty
 
+    private val cargoHome = File(System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo")
+
     @TaskAction
     fun build() {
         // F-Droid reproduces the APK only if the core embeds no path of the machine building it.
-        val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
         val environment = codecs().mapValues { (name, value) ->
-            if (name.endsWith("_RUSTFLAGS")) "$value --remap-path-prefix=$cargoHome=/cargo" else value
+            if (name.endsWith("_RUSTFLAGS")) "$value --remap-path-prefix=${cargoHome.path}=/cargo" else value
         }
         val targets = abis.get().flatMap { listOf("-t", it) }
         cargo(
@@ -127,13 +128,16 @@ abstract class BuildCore @Inject constructor(private val exec: ExecOperations) :
     private fun cargo(environment: Map<String, String>, vararg arguments: String) = run(environment, "cargo", *arguments)
 
     private fun run(environment: Map<String, String>, vararg command: String, output: OutputStream? = null) {
+        val bin = cargoHome.resolve("bin")
+        // Gradle finds the command in its own PATH, not in the PATH it hands the command.
+        val executable = bin.resolve(command.first()).takeIf { it.canExecute() }?.path ?: command.first()
         exec.exec {
             workingDir = repository.get().asFile
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
-            environment("PATH", "${System.getProperty("user.home")}/.cargo/bin${File.pathSeparator}${System.getenv("PATH")}")
+            environment("PATH", "${bin.path}${File.pathSeparator}${System.getenv("PATH")}")
             environment(environment)
             if (output != null) standardOutput = output
-            commandLine(*command)
+            commandLine(executable, *command.drop(1).toTypedArray())
         }
     }
 }
