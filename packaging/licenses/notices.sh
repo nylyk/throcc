@@ -14,7 +14,9 @@ case "$side" in
         preface= natives=() ;;
     android) crate=throcc-mobile targets=(aarch64-linux-android x86_64-linux-android)
         preface=$(cat packaging/licenses/android.txt) natives=(dav1d libvpx) ;;
-    *) echo "usage: $0 client|client-macos|server|android" >&2; exit 2 ;;
+    ios) crate=throcc-mobile targets=(aarch64-apple-ios)
+        preface=$native_preface natives=(dav1d libvpx) ;;
+    *) echo "usage: $0 client|client-macos|server|android|ios" >&2; exit 2 ;;
 esac
 crates=$(mktemp)
 trap 'rm -f "$crates"' EXIT

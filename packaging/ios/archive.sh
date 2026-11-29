@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+notices=packaging/licenses/ios-notices.txt
+[ -f "$notices" ] || { echo "no $notices; run packaging/licenses/notices.sh ios first" >&2; exit 1; }
+cp "$notices" mobile/ios/throcc/THIRD-PARTY-NOTICES.txt
 mobile/ios/build-core.sh device
 
 # IOS_PROFILE_FILE is an App Store provisioning profile for cc.thro.throcc whose Apple
