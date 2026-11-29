@@ -3,7 +3,7 @@ name: packaging
 on:
   push:
     branches: [develop]
-    tags: ['client-v*', 'android-v*']
+    tags: ['client-v*', 'android-v*', 'ios-v*']
     paths:
       - 'packaging/**'
       - 'crates/throcc-client/build.rs'
@@ -36,7 +36,7 @@ env:
 
 jobs:
   notices:
-    if: ${{ !startsWith(github.ref, 'refs/tags/android-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/android-v') && !startsWith(github.ref, 'refs/tags/ios-v') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -233,7 +233,7 @@ jobs:
           retention-days: 7
 
   android:
-    if: ${{ !startsWith(github.ref, 'refs/tags/client-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/client-v') && !startsWith(github.ref, 'refs/tags/ios-v') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -285,6 +285,61 @@ jobs:
           name: throcc-android
           path: target/android/throcc.apk
           retention-days: 7
+
+  # Tags and manual runs sign and upload to App Store Connect; every other run archives unsigned.
+  ios:
+    if: ${{ !startsWith(github.ref, 'refs/tags/client-v') && !startsWith(github.ref, 'refs/tags/android-v') }}
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps/codecs
+          key: codecs-ios-${{ hashFiles('packaging/codecs/*', 'mobile/android/app/build.gradle.kts') }}
+      - run: brew install meson ninja
+      - run: rustup toolchain install && rustup target add aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+      - name: signing keychain
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        env:
+          IOS_CERT_P12: ${{ secrets.IOS_CERT_P12 }}
+          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          IOS_PROFILE: ${{ secrets.IOS_PROFILE }}
+          APP_STORE_KEY: ${{ secrets.APP_STORE_KEY }}
+        run: |
+          for name in IOS_CERT_P12 IOS_CERT_PASSWORD IOS_PROFILE APP_STORE_KEY; do
+            [ -n "${!name}" ] || { echo "::error::no $name secret"; exit 1; }
+          done
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<<"$IOS_CERT_P12" >"$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$IOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain" | grep -q '"Apple Distribution' ||
+            { echo "::error::no Apple Distribution identity in IOS_CERT_P12"; exit 1; }
+          base64 --decode <<<"$IOS_PROFILE" >"$RUNNER_TEMP/throcc.mobileprovision"
+          echo "IOS_PROFILE_FILE=$RUNNER_TEMP/throcc.mobileprovision" >>"$GITHUB_ENV"
+          base64 --decode <<<"$APP_STORE_KEY" >"$RUNNER_TEMP/app-store.p8"
+          echo "APP_STORE_KEY_FILE=$RUNNER_TEMP/app-store.p8" >>"$GITHUB_ENV"
+      - run: ./scripts/ci-run.sh packaging/ios/archive.sh
+        shell: bash
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          APP_STORE_KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+          APP_STORE_ISSUER: ${{ secrets.APP_STORE_ISSUER }}
+      - if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/throcc.mobileprovision" "$RUNNER_TEMP/app-store.p8"
 
   release:
     if: startsWith(github.ref, 'refs/tags/client-v')

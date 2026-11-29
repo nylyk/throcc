@@ -18,6 +18,7 @@ throcc-client --mock --screen <name>   # sample data, no server; names in `Throc
 ./scripts/screens.sh                   # macOS: README screenshots into docs/screens/
 packaging/licenses/notices.sh client   # third-party notices the packages ship (also `client-macos`, `server`, `android`); needs cargo-about
 packaging/macos/bundle.sh              # macOS: target/macos/throcc.dmg
+packaging/ios/archive.sh               # iOS: target/ios/throcc.xcarchive, unsigned without the signing variables it lists
 packaging/flatpak/cargo-sources.sh     # the flatpak's offline crates, before flatpak-builder
 mobile/ios/build-core.sh [device] [simulator]   # iOS: ThroccCore.xcframework and the Swift bindings, before Xcode builds; both slices by default
 just                                   # lists the recipes that build and run the desktop app, the server and the phone apps
