@@ -15,7 +15,6 @@ import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
@@ -56,6 +55,9 @@ fun shareScreen(context: Context, consent: ActivityResult, width: Int, height: I
     context.startForegroundService(share)
 }
 
+// The room plays as media and never sets the audio mode, so any other mode is another app's call.
+private fun inCall(mode: Int) = mode != AudioManager.MODE_NORMAL
+
 /** The name of the room `state` has us in and of its server, or null outside a room. */
 private fun described(state: CoreState): Pair<String, String>? = state.liveRoom?.let { room ->
     state.rooms.find { it.id == room }?.name.orEmpty() to state.server?.title.orEmpty()
@@ -71,32 +73,18 @@ class VoiceService : Service() {
     /** Whether the sound is open with the mic, or null until the service has set up the room's audio. */
     private var withMic: Boolean? = null
 
-    /** Whether something else holds the audio, for a while as a phone call does, or for good. */
+    /** Whether a phone call holds the audio. */
     private var interrupted = false
 
     /** Whether the service holds a screen the person agreed to share. */
     private var projecting = false
 
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-        )
-        .setOnAudioFocusChangeListener { change ->
-            when (change) {
-                AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                    interrupted = true
-                    model.closeAudio()
-                }
-                AudioManager.AUDIOFOCUS_GAIN -> if (interrupted) {
-                    interrupted = false
-                    open()
-                }
-            }
-        }
-        .build()
+    private val calls = AudioManager.OnModeChangedListener { mode ->
+        val inCall = inCall(mode)
+        if (inCall == interrupted) return@OnModeChangedListener
+        interrupted = inCall
+        if (inCall) model.closeAudio() else open()
+    }
 
     // AAudio streams stay on the device they were opened on.
     private val devices = object : AudioDeviceCallback() {
@@ -134,7 +122,7 @@ class VoiceService : Service() {
                 return START_NOT_STICKY
             }
         }
-        if (withMic == null) setUp(model) else if (interrupted) regainFocus()
+        if (withMic == null) setUp(model)
         if (withMic != mic) {
             withMic = mic
             model.micDenied = !granted
@@ -148,8 +136,8 @@ class VoiceService : Service() {
         scope.cancel()
         if (withMic == null) return
         audio.unregisterAudioDeviceCallback(devices)
+        audio.removeOnModeChangedListener(calls)
         model.closeAudio()
-        audio.abandonAudioFocusRequest(focus)
     }
 
     /** Whether the system let the service into the foreground, for the mic too where `mic` is granted. */
@@ -232,23 +220,16 @@ class VoiceService : Service() {
         }
     }
 
-    /** The service takes the phone's audio for the room, and follows the room and the audio devices. */
+    /** The service follows the room, the audio devices and phone calls. */
     private fun setUp(model: AppModel) {
         this.model = model
-        interrupted = audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        interrupted = inCall(audio.mode)
+        audio.addOnModeChangedListener(mainExecutor, calls)
         audio.registerAudioDeviceCallback(devices, null)
         scope.launch {
             model.state.map(::described).distinctUntilChanged().collect { room ->
                 if (room == null) stopSelf() else notifications.notify(NOTIFICATION, notification(room))
             }
-        }
-    }
-
-    /** Asks for the audio again, as the app comes to the front after another app took it for good. */
-    private fun regainFocus() {
-        if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            interrupted = false
-            open()
         }
     }
 
