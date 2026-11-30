@@ -75,10 +75,15 @@ struct Speaker {
     counters: Arc<DeviceCounters>,
 }
 
-/// Opens the phone's speaker, and its mic `with_mic` turning other apps down as `other_apps`
-/// says, through one audio unit at [`SAMPLE_RATE`]. The app sets up and activates its audio
+/// Opens the phone's speaker, and its mic `with_mic`, through one audio unit at
+/// [`SAMPLE_RATE`]. Where `cancel_other_apps`, the mic goes through voice processing, which
+/// turns other apps down as `other_apps` says. The app sets up and activates its audio
 /// session first.
-pub fn open(with_mic: bool, other_apps: OtherAppsDucking) -> Result<Devices, DeviceError> {
+pub fn open(
+    with_mic: bool,
+    cancel_other_apps: bool,
+    other_apps: OtherAppsDucking,
+) -> Result<Devices, DeviceError> {
     let counters = Arc::new(DeviceCounters::default());
     let (capture_ring, capture) = rtrb::RingBuffer::new((SAMPLE_RATE * RING_SECONDS) as usize);
     let (playback, playback_ring) =
@@ -86,7 +91,8 @@ pub fn open(with_mic: bool, other_apps: OtherAppsDucking) -> Result<Devices, Dev
 
     // Only voice processing hears what other apps play, so only it keeps their sound out of
     // the mic. The capture chain's echo canceller hears the room alone.
-    let unit = new_unit(if with_mic {
+    let processes_voice = with_mic && cancel_other_apps;
+    let unit = new_unit(if processes_voice {
         kAudioUnitSubType_VoiceProcessingIO
     } else {
         REMOTE_IO
@@ -126,7 +132,7 @@ pub fn open(with_mic: bool, other_apps: OtherAppsDucking) -> Result<Devices, Dev
         SPEAKER_BUS,
         &plays,
     )?;
-    if with_mic {
+    if processes_voice {
         // Other apps play at the call volume while the mic is open, which never reaches silence,
         // so ducking is all that turns them down.
         let ducking = AUVoiceIOOtherAudioDuckingConfiguration {
@@ -144,6 +150,8 @@ pub fn open(with_mic: bool, other_apps: OtherAppsDucking) -> Result<Devices, Dev
             0,
             &ducking,
         )?;
+    }
+    if with_mic {
         let on: u32 = 1;
         set(
             unit,

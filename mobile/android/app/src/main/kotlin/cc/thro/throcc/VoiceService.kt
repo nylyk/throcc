@@ -41,6 +41,18 @@ private const val NOTIFICATION = 1
 private const val LEAVE = "cc.thro.throcc.LEAVE"
 private const val SHARE = "cc.thro.throcc.SHARE"
 
+/** Outputs that take media off the phone's own speaker once connected. */
+private val OFF_THE_SPEAKER = setOf(
+    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+    AudioDeviceInfo.TYPE_BLE_HEADSET,
+    AudioDeviceInfo.TYPE_BLE_SPEAKER,
+    AudioDeviceInfo.TYPE_HEARING_AID,
+)
+
 /** Has the room's service share the screen the person agreed to share with `consent`, `width`×`height` pixels at
  *  `dpi`, with its sound if `audio`. */
 fun shareScreen(context: Context, consent: ActivityResult, width: Int, height: Int, dpi: Int, audio: Boolean) {
@@ -237,8 +249,12 @@ class VoiceService : Service() {
      *  once set up and unless a phone call holds the audio. */
     private fun open() {
         val withMic = withMic ?: return
-        if (!interrupted) model.openAudio(withMic)
+        if (!interrupted) model.openAudio(withMic, cancelOtherApps = speakerPlays())
     }
+
+    /** Whether the phone's own speaker plays the room, the one output whose sound reaches its mic. */
+    private fun speakerPlays() =
+        audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type in OFF_THE_SPEAKER }
 
     private fun notification(room: Pair<String, String>?): Notification {
         val app = packageManager.getLaunchIntentForPackage(packageName)

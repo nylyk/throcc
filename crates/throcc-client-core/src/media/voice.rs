@@ -140,23 +140,25 @@ impl AudioEngine {
         self.open(move || devices::open(input.as_deref(), output.as_deref()))
     }
 
-    /// Plays through the phone's speaker and captures from its mic `with_mic`, once what
-    /// was open before is closed. On an error the engine runs without devices.
+    /// Plays through the phone's speaker and captures from its mic `with_mic`, through the
+    /// system's echo canceller where `cancel_other_apps`, once what was open before is
+    /// closed. On an error the engine runs without devices.
     #[cfg(target_os = "android")]
-    pub fn open_devices(&self, with_mic: bool) -> anyhow::Result<()> {
-        self.open(move || devices::open(with_mic))
+    pub fn open_devices(&self, with_mic: bool, cancel_other_apps: bool) -> anyhow::Result<()> {
+        self.open(move || devices::open(with_mic, cancel_other_apps))
     }
 
-    /// Plays through the phone's speaker and captures from its mic `with_mic`, turning other
-    /// apps down as `other_apps` says, once what was open before is closed. On an error the
-    /// engine runs without devices.
+    /// Plays through the phone's speaker and captures from its mic `with_mic`, through voice
+    /// processing that turns other apps down as `other_apps` says where `cancel_other_apps`,
+    /// once what was open before is closed. On an error the engine runs without devices.
     #[cfg(target_os = "ios")]
     pub fn open_devices(
         &self,
         with_mic: bool,
+        cancel_other_apps: bool,
         other_apps: crate::settings::OtherAppsDucking,
     ) -> anyhow::Result<()> {
-        self.open(move || devices::open(with_mic, other_apps))
+        self.open(move || devices::open(with_mic, cancel_other_apps, other_apps))
     }
 
     /// Closes the open devices, which frees the mic and the speaker for other apps, and

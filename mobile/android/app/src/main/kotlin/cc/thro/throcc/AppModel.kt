@@ -129,6 +129,10 @@ fun isLocalAddress(address: String): Boolean {
     }
 }
 
+/** How the room's sound opens: with the mic `withMic`, through the system's echo canceller where
+ *  `cancelOtherApps`. */
+private data class Sound(val withMic: Boolean, val cancelOtherApps: Boolean)
+
 /** The permissions a room's sound and its notification need. */
 private val ROOM_PERMISSIONS = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
     listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
@@ -245,9 +249,9 @@ class AppModel(val core: Core, val mock: Boolean, sample: String?) {
     private val asked = mutableSetOf<String>()
     private var afterAnswer: (() -> Unit)? = null
 
-    /** What the room's sound is to become: open with or without the mic, or closed with null. A newer wish
-     *  takes the place of one that still waits. */
-    private val sound = Channel<Boolean?>(Channel.CONFLATED)
+    /** What the room's sound is to become: open as [Sound] says, or closed with null. A newer wish takes the
+     *  place of one that still waits. */
+    private val sound = Channel<Sound?>(Channel.CONFLATED)
 
     private val pictures = mutableStateMapOf<String, Picture>()
     private var serverPictures by mutableStateOf(emptyMap<String, Picture>())
@@ -276,9 +280,9 @@ class AppModel(val core: Core, val mock: Boolean, sample: String?) {
         core.setListener(listener)
         scope.launch { loadServers() }
         scope.launch(Dispatchers.IO) {
-            for (withMic in sound) {
+            for (wish in sound) {
                 try {
-                    if (withMic == null) core.closeAudio() else core.openAudio(withMic)
+                    if (wish == null) core.closeAudio() else core.openAudio(wish.withMic, wish.cancelOtherApps)
                 } catch (failure: CoreException) {
                     notices.trySend("The room has no sound: ${failure.explained}")
                 }
@@ -476,9 +480,10 @@ class AppModel(val core: Core, val mock: Boolean, sample: String?) {
         afterAnswer = null
     }
 
-    /** The room's sound opens anew, with the mic `withMic`, once the open or close under way has finished. */
-    fun openAudio(withMic: Boolean) {
-        sound.trySend(withMic)
+    /** The room's sound opens anew, with the mic `withMic` through the system's echo canceller where
+     *  `cancelOtherApps`, once the open or close under way has finished. */
+    fun openAudio(withMic: Boolean, cancelOtherApps: Boolean) {
+        sound.trySend(Sound(withMic, cancelOtherApps))
     }
 
     /** Shares `screen`, `width`×`height` pixels, as [shareChoice] asks, with its sound if `audio`. */

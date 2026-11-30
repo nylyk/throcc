@@ -32,8 +32,8 @@ impl Drop for Streams {
 }
 
 /// Opens the phone's speaker, and its mic `with_mic`, as media, whose volume goes down to
-/// silence.
-pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
+/// silence. The mic goes through the system's echo canceller where `cancel_other_apps`.
+pub fn open(with_mic: bool, cancel_other_apps: bool) -> Result<Devices, DeviceError> {
     let counters = Arc::new(DeviceCounters::default());
 
     let (playback, ring) =
@@ -48,9 +48,17 @@ pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
 
     let (ring, capture) = rtrb::RingBuffer::new((SAMPLE_RATE * RING_SECONDS) as usize);
     let (mic, input_rate) = if with_mic {
+        // Only the system's echo canceller hears what other apps play, so only it keeps their
+        // sound out of the mic. It routes the mic as a call, which Bluetooth plays in call
+        // quality.
+        let preset = if cancel_other_apps {
+            AudioInputPreset::VoiceCommunication
+        } else {
+            AudioInputPreset::VoiceRecognition
+        };
         let mic = builder(&counters)?
             .direction(AudioDirection::Input)
-            .input_preset(AudioInputPreset::VoiceRecognition)
+            .input_preset(preset)
             .channel_count(1)
             .data_callback(hears(ring, counters.clone()));
         let (mic, rate) = start(mic)?;

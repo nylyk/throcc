@@ -594,21 +594,23 @@ impl Core {
         self.sign_ins.cancel();
     }
 
-    /// Opens the speaker, and the mic `with_mic`, for the room we are in. The app sets up
-    /// the platform's audio session first. It blocks until the devices run.
-    pub fn open_audio(&self, with_mic: bool) -> Result<(), CoreError> {
+    /// Opens the speaker, and the mic `with_mic`, for the room we are in. Where
+    /// `cancel_other_apps`, the mic goes through the system's echo canceller, which keeps the
+    /// sound of other apps out of it. The app sets up the platform's audio session first. It
+    /// blocks until the devices run.
+    pub fn open_audio(&self, with_mic: bool, cancel_other_apps: bool) -> Result<(), CoreError> {
         let Some(audio) = self.audio() else {
             return Ok(());
         };
         #[cfg(target_os = "ios")]
         {
             let ducking = lock(&self.settings).audio.voice.other_apps_ducking;
-            audio.open_devices(with_mic, ducking)?;
+            audio.open_devices(with_mic, cancel_other_apps, ducking)?;
         }
         #[cfg(target_os = "android")]
-        audio.open_devices(with_mic)?;
+        audio.open_devices(with_mic, cancel_other_apps)?;
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        let _ = (audio, with_mic);
+        let _ = (audio, with_mic, cancel_other_apps);
         Ok(())
     }
 

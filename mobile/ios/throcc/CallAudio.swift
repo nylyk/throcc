@@ -155,14 +155,14 @@ final class CallAudio {
                 try session.setCategory(.playback, options: .mixWithOthers)
             }
             try session.setActive(true)
-            try core.openAudio(withMic: withMic)
+            try core.openAudio(withMic: withMic, cancelOtherApps: true)
         }
     }
 
     private func reopen() async {
         failed = await !run { [core, withMic] in
             core.closeAudio()
-            try core.openAudio(withMic: withMic)
+            try core.openAudio(withMic: withMic, cancelOtherApps: true)
         }
     }
 
