@@ -125,16 +125,17 @@ pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
         &plays,
     )?;
     if with_mic {
-        let least_ducking = AUVoiceIOOtherAudioDuckingConfiguration {
-            mEnableAdvancedDucking: 1,
-            mDuckingLevel: AUVoiceIOOtherAudioDuckingLevel::Min,
+        // Other apps play at the call volume while the mic is open, which never reaches silence.
+        let most_ducking = AUVoiceIOOtherAudioDuckingConfiguration {
+            mEnableAdvancedDucking: 0,
+            mDuckingLevel: AUVoiceIOOtherAudioDuckingLevel::Max,
         };
         set(
             unit,
             kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
             kAudioUnitScope_Global,
             0,
-            &least_ducking,
+            &most_ducking,
         )?;
         let on: u32 = 1;
         set(
