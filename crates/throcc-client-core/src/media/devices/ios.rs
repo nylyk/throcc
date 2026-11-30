@@ -22,6 +22,7 @@ use objc2_core_audio_types::{
 
 use super::{DeviceCounters, DeviceError, Devices, PLAYBACK_RING_MS, RING_SECONDS};
 use crate::media::audio::SAMPLE_RATE;
+use crate::settings::OtherAppsDucking;
 
 /// The unit's bus to the speaker.
 const SPEAKER_BUS: u32 = 0;
@@ -74,9 +75,10 @@ struct Speaker {
     counters: Arc<DeviceCounters>,
 }
 
-/// Opens the phone's speaker, and its mic `with_mic`, through one audio unit at
-/// [`SAMPLE_RATE`]. The app sets up and activates its audio session first.
-pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
+/// Opens the phone's speaker, and its mic `with_mic` turning other apps down as `other_apps`
+/// says, through one audio unit at [`SAMPLE_RATE`]. The app sets up and activates its audio
+/// session first.
+pub fn open(with_mic: bool, other_apps: OtherAppsDucking) -> Result<Devices, DeviceError> {
     let counters = Arc::new(DeviceCounters::default());
     let (capture_ring, capture) = rtrb::RingBuffer::new((SAMPLE_RATE * RING_SECONDS) as usize);
     let (playback, playback_ring) =
@@ -125,17 +127,22 @@ pub fn open(with_mic: bool) -> Result<Devices, DeviceError> {
         &plays,
     )?;
     if with_mic {
-        // Other apps play at the call volume while the mic is open, which never reaches silence.
-        let most_ducking = AUVoiceIOOtherAudioDuckingConfiguration {
+        // Other apps play at the call volume while the mic is open, which never reaches silence,
+        // so ducking is all that turns them down.
+        let ducking = AUVoiceIOOtherAudioDuckingConfiguration {
             mEnableAdvancedDucking: 0,
-            mDuckingLevel: AUVoiceIOOtherAudioDuckingLevel::Max,
+            mDuckingLevel: match other_apps {
+                OtherAppsDucking::Low => AUVoiceIOOtherAudioDuckingLevel::Min,
+                OtherAppsDucking::Medium => AUVoiceIOOtherAudioDuckingLevel::Mid,
+                OtherAppsDucking::High => AUVoiceIOOtherAudioDuckingLevel::Max,
+            },
         };
         set(
             unit,
             kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
             kAudioUnitScope_Global,
             0,
-            &most_ducking,
+            &ducking,
         )?;
         let on: u32 = 1;
         set(

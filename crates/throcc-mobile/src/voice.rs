@@ -12,6 +12,14 @@ pub enum NoiseSuppression {
     High,
 }
 
+/// How much an iPhone turns other apps down while it has the mic open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum OtherAppsDucking {
+    Low,
+    Medium,
+    High,
+}
+
 /// The voice settings a phone offers.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct Voice {
@@ -26,6 +34,7 @@ pub struct Voice {
     pub input_volume: f32,
     /// Gain on everything played, where 1 plays it as it arrives.
     pub output_volume: f32,
+    pub other_apps_ducking: OtherAppsDucking,
 }
 
 impl Voice {
@@ -45,6 +54,11 @@ impl Voice {
             automatic_gain: settings.automatic_gain,
             input_volume: settings.input_volume,
             output_volume: settings.output_volume,
+            other_apps_ducking: match settings.other_apps_ducking {
+                settings::OtherAppsDucking::Low => OtherAppsDucking::Low,
+                settings::OtherAppsDucking::Medium => OtherAppsDucking::Medium,
+                settings::OtherAppsDucking::High => OtherAppsDucking::High,
+            },
         }
     }
 
@@ -69,6 +83,11 @@ impl Voice {
         settings.automatic_gain = self.automatic_gain;
         settings.input_volume = in_range(self.input_volume, 0.0..=MAX_VOLUME, kept.input_volume);
         settings.output_volume = in_range(self.output_volume, 0.0..=MAX_VOLUME, kept.output_volume);
+        settings.other_apps_ducking = match self.other_apps_ducking {
+            OtherAppsDucking::Low => settings::OtherAppsDucking::Low,
+            OtherAppsDucking::Medium => settings::OtherAppsDucking::Medium,
+            OtherAppsDucking::High => settings::OtherAppsDucking::High,
+        };
     }
 }
 
@@ -114,6 +133,7 @@ mod tests {
             automatic_gain: false,
             input_volume: 1.5,
             output_volume: 0.5,
+            other_apps_ducking: OtherAppsDucking::High,
         };
         voice.apply_to(&mut settings);
         assert_eq!(Voice::of(&settings), voice);

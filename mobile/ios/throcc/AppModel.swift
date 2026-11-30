@@ -174,8 +174,12 @@ final class AppModel {
 
     /// Applies `voice` to the call at once, and keeps it when `keep`.
     func setVoice(_ voice: Voice, keep: Bool) {
+        let otherAppsChanged = voice.otherAppsDucking != self.voice.otherAppsDucking
         self.voice = voice
         attempt { try core.setVoice(voice: voice, keep: keep) }
+        if otherAppsChanged {
+            callAudio?.applyOtherAppsDucking()
+        }
     }
 
     func useTheme(named name: String) {

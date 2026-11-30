@@ -48,7 +48,7 @@ pub use state::{
     NoticeAction, Person, Role, Room, Server, Share, Sound, SoundLevel,
 };
 pub use transfer::{IdentityExport, IdentityScanner, QrFrame, ScanProgress};
-pub use voice::{MicLevel, NoiseSuppression, Voice};
+pub use voice::{MicLevel, NoiseSuppression, OtherAppsDucking, Voice};
 
 /// `ShareView.nativeWindow` in the Android app: the `ANativeWindow` behind a `Surface`, with a
 /// reference the caller hands on to `Core::show_share`. 0 if it has none.
@@ -600,7 +600,12 @@ impl Core {
         let Some(audio) = self.audio() else {
             return Ok(());
         };
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "ios")]
+        {
+            let ducking = lock(&self.settings).audio.voice.other_apps_ducking;
+            audio.open_devices(with_mic, ducking)?;
+        }
+        #[cfg(target_os = "android")]
         audio.open_devices(with_mic)?;
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let _ = (audio, with_mic);

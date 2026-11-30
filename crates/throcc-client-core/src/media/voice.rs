@@ -142,9 +142,21 @@ impl AudioEngine {
 
     /// Plays through the phone's speaker and captures from its mic `with_mic`, once what
     /// was open before is closed. On an error the engine runs without devices.
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
     pub fn open_devices(&self, with_mic: bool) -> anyhow::Result<()> {
         self.open(move || devices::open(with_mic))
+    }
+
+    /// Plays through the phone's speaker and captures from its mic `with_mic`, turning other
+    /// apps down as `other_apps` says, once what was open before is closed. On an error the
+    /// engine runs without devices.
+    #[cfg(target_os = "ios")]
+    pub fn open_devices(
+        &self,
+        with_mic: bool,
+        other_apps: crate::settings::OtherAppsDucking,
+    ) -> anyhow::Result<()> {
+        self.open(move || devices::open(with_mic, other_apps))
     }
 
     /// Closes the open devices, which frees the mic and the speaker for other apps, and

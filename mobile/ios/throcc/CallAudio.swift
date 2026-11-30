@@ -54,6 +54,15 @@ final class CallAudio {
         enqueue { await self.settle() }
     }
 
+    /// Reopens the audio with the mic, whose unit sets how far other apps duck as it opens.
+    func applyOtherAppsDucking() {
+        enqueue {
+            if self.started, self.withMic {
+                await self.reopen()
+            }
+        }
+    }
+
     private func interruptionChanged(_ type: AVAudioSession.InterruptionType?, _ options: AVAudioSession.InterruptionOptions) {
         switch type {
         case .began:

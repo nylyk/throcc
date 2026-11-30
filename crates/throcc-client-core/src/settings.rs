@@ -66,6 +66,16 @@ pub enum NoiseSuppression {
     High,
 }
 
+/// How much an iPhone turns other apps down while it has the mic open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherAppsDucking {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceSettings {
@@ -81,6 +91,7 @@ pub struct VoiceSettings {
     pub output_volume: f32,
     /// Gain on cues before the output volume, 0 to [`MAX_VOLUME`].
     pub cue_volume: f32,
+    pub other_apps_ducking: OtherAppsDucking,
 }
 
 impl Default for VoiceSettings {
@@ -96,6 +107,7 @@ impl Default for VoiceSettings {
             input_volume: 1.0,
             output_volume: 1.0,
             cue_volume: 1.0,
+            other_apps_ducking: OtherAppsDucking::default(),
         }
     }
 }
@@ -173,6 +185,7 @@ mod tests {
                     input_volume: 1.5,
                     output_volume: 0.25,
                     cue_volume: 0.0,
+                    other_apps_ducking: OtherAppsDucking::High,
                 },
             },
             check_for_updates: Some(false),

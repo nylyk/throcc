@@ -118,6 +118,12 @@ private struct VoicePage: View {
             Section {
                 VolumeSlider("Input volume", value: setting(\.inputVolume)) { model.setVoice(model.voice, keep: true) }
                 VolumeSlider("Output volume", value: setting(\.outputVolume)) { model.setVoice(model.voice, keep: true) }
+                Picker("Duck other apps", selection: setting(\.otherAppsDucking, keep: true)) {
+                    Text("Low").tag(OtherAppsDucking.low)
+                    Text("Medium").tag(OtherAppsDucking.medium)
+                    Text("High").tag(OtherAppsDucking.high)
+                }
+                .foregroundStyle(.text)
             } header: {
                 Text("Volume").foregroundStyle(.muted)
             }
