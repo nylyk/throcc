@@ -148,21 +148,17 @@ final class CallAudio {
             core.command(command: .setMic(on: false))
         }
         failed = await !run { [core, withMic] in
-            let session = AVAudioSession.sharedInstance()
-            if withMic {
-                try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker])
-            } else {
-                try session.setCategory(.playback, options: .mixWithOthers)
-            }
-            try session.setActive(true)
-            try core.openAudio(withMic: withMic, cancelOtherApps: true)
+            try setUpSession(withMic: withMic)
+            try core.openAudio(withMic: withMic, cancelOtherApps: speakerPlays())
         }
     }
 
+    /// Opens the audio anew, on the route the session picks once nothing holds it to the old one.
     private func reopen() async {
         failed = await !run { [core, withMic] in
             core.closeAudio()
-            try core.openAudio(withMic: withMic, cancelOtherApps: true)
+            try setUpSession(withMic: withMic)
+            try core.openAudio(withMic: withMic, cancelOtherApps: speakerPlays())
         }
     }
 
@@ -189,5 +185,23 @@ final class CallAudio {
             showFailure("The room has no sound: \(error.explanation)")
             return false
         }
+    }
+}
+
+private func setUpSession(withMic: Bool) throws {
+    let session = AVAudioSession.sharedInstance()
+    if withMic {
+        try session.setCategory(.playAndRecord, options: [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker])
+    } else {
+        try session.setCategory(.playback, options: .mixWithOthers)
+    }
+    try session.setActive(true)
+}
+
+/// Whether the phone's own speaker plays the room, the only output whose sound reaches its mic.
+private func speakerPlays() -> Bool {
+    // Voice processing takes Bluetooth headphones off the routes, so it runs only for the speaker.
+    AVAudioSession.sharedInstance().currentRoute.outputs.allSatisfy {
+        $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver
     }
 }
